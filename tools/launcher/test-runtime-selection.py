@@ -17,7 +17,7 @@ def section(start, end):
 parser = section("+ (NSDictionary *)parseRuntimeInfo:", "+ (NSString *)validateRuntimeInfo:")
 model = (
     section("static BOOL isBundledRuntime(", "- (void)viewDidLoad")
-    + section("- (BOOL)isSelectedRuntime:", "- (UITableViewCell *)tableView:")
+    + section("- (void)refreshSelectedRuntimePaths", "- (UITableViewCell *)tableView:")
     + section("- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:", "#pragma mark Context Menu")
     + section("- (UITableViewCellEditingStyle)tableView:", "- (void)listJREInPath:")
 )
@@ -26,11 +26,13 @@ model = (
 # Foundation. The harness supplies the preferences, bundle root and UIKit types.
 source = r'''#import <Foundation/Foundation.h>
 #include <assert.h>
+#import <objc/runtime.h>
 #include <sys/stat.h>
 static NSString *bundle;
 static NSDictionary *homes;
 static id getPrefObject(NSString *key) { return homes; }
 static void setPrefObject(NSString *key, id value) { homes = value; }
+#define DEFAULT_JRE 0
 #define INVALID_JRE INT_MAX
 enum { UITableViewRowAnimationNone, UITableViewCellEditingStyleNone, UITableViewCellEditingStyleDelete };
 typedef NSInteger UITableViewCellEditingStyle;
@@ -53,7 +55,7 @@ typedef NSInteger UITableViewCellEditingStyle;
 @interface LauncherPrefManageJREViewController : NSObject
 @property(nonatomic) NSMutableDictionary *javaRuntimes;
 @property(nonatomic) NSMutableArray<NSNumber *> *sortedJavaVersions;
-@property(nonatomic) NSMutableDictionary *selectedRuntimes;
+@property(nonatomic) NSMutableDictionary *selectedRuntimes, *selectedRuntimePaths, *runtimeVersionLabels;
 @property(nonatomic) NSIndexPath *installingIndexPath;
 + (NSDictionary *)parseRuntimeInfo:(NSString *)path;
 - (void)tableView:(UITableView *)tableView openPickerAtIndexPath:(NSIndexPath *)path minVersion:(NSInteger)version;
@@ -64,6 +66,13 @@ typedef NSInteger UITableViewCellEditingStyle;
     assert(0);
 }
 ''' + parser + model + r'''
+@end
+static NSUInteger releaseReads;
+@implementation LauncherPrefManageJREViewController (CountReleaseReads)
++ (NSDictionary *)countedRuntimeInfo:(NSString *)path {
+    ++releaseReads;
+    return [self countedRuntimeInfo:path];
+}
 @end
 static void writeFile(NSString *home, NSString *file, NSString *contents) {
     NSString *path = [home stringByAppendingPathComponent:file];
@@ -81,6 +90,9 @@ static void install(NSString *home, NSString *version) {
     writeFile(home, legacy ? @"lib/rt.jar" : @"lib/modules", @"fixture");
 }
 int main(int argc, char **argv) { @autoreleasepool {
+    Class managerClass = LauncherPrefManageJREViewController.class;
+    method_exchangeImplementations(class_getClassMethod(managerClass, @selector(parseRuntimeInfo:)),
+                                  class_getClassMethod(managerClass, @selector(countedRuntimeInfo:)));
     NSString *root = @(argv[1]);
     bundle = [root stringByAppendingPathComponent:@"app"];
     NSString *external = [root stringByAppendingPathComponent:@"documents"];
@@ -120,8 +132,18 @@ int main(int argc, char **argv) { @autoreleasepool {
     manager.sortedJavaVersions = [NSMutableArray arrayWithObject:@0];
     manager.javaRuntimes = [NSMutableDictionary new];
     manager.selectedRuntimes = [NSMutableDictionary new];
+    manager.runtimeVersionLabels = [NSMutableDictionary new];
     NSIndexPath *bundledRow = [manager addRuntimePath:j25];
     NSIndexPath *importRow = [manager addRuntimePath:sameName];
+    NSUInteger beforeRefresh = releaseReads;
+    [manager refreshSelectedRuntimePaths];
+    assert(releaseReads == beforeRefresh + 1);
+    NSUInteger afterRefresh = releaseReads;
+    for (int display = 0; display < 100; ++display) {
+        assert([manager isSelectedRuntime:j25 version:@25] && ![manager isSelectedRuntime:sameName version:@25]);
+        assert([manager.runtimeVersionLabels[j25] isEqual:@"25"] && [manager.runtimeVersionLabels[sameName] isEqual:@"25"]);
+    }
+    assert(releaseReads == afterRefresh);
     assert([manager isSelectedRuntime:j25 version:@25] && ![manager isSelectedRuntime:sameName version:@25]);
     assert([manager tableView:nil editingStyleForRowAtIndexPath:bundledRow] == UITableViewCellEditingStyleNone);
     assert([manager tableView:nil editingStyleForRowAtIndexPath:importRow] == UITableViewCellEditingStyleDelete);
@@ -129,6 +151,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(![manager isSelectedRuntime:j25 version:@25] && [manager isSelectedRuntime:sameName version:@25]);
     assert([getSelectedJavaHome(@"modern", 25) isEqual:sameName]);
     writeFile(sameName, @"lib/modules", @"");
+    assert([getSelectedJavaHome(@"modern", 25) isEqual:j25]);
+    [manager refreshSelectedRuntimePaths];
     assert([manager isSelectedRuntime:j25 version:@25] && ![manager isSelectedRuntime:sameName version:@25]);
     assert([homes[@"25"] isEqual:@"java-25-openjdk"]);
     install(sameName, @"25");
