@@ -119,3 +119,16 @@ The review covered the 33 closed requests against upstream `f98c4133`. GitHub re
 ## Personal repository pull requests
 
 The destination had zero open or closed pull requests at the time of review. [Personal repository pull requests](https://github.com/maplehe8/iosipacompile/pulls?q=is%3Apr)
+
+## LWJGL compatibility by game version
+
+The SPIRV-Cross fix adds the official LWJGL 3.3.3 Java module and builds a matching C API from the Khronos source already pinned by MobileGlues. The existing launcher ships a patched LWJGL 3.3.3 core. Bytecode inspection found five references in PR 293’s 3.4.1 SPIRV-Cross module that this core cannot resolve, including two JNI call signatures and a different native callback constructor. The 3.3.3 module resolves against the existing core. [Upstream PR 293](https://github.com/AngelAuraMC/Amethyst-iOS/pull/293) · [Official Java module](https://repo.maven.apache.org/maven2/org/lwjgl/lwjgl-spvc/3.3.3/) · [Pinned native source](https://github.com/KhronosGroup/SPIRV-Cross/tree/a0fba56c34a6700f1724bf9b751da5b488a3775c)
+
+| Minecraft | Declared dependencies | Result |
+| --- | --- | --- |
+| [1.21.11](https://piston-meta.mojang.com/v1/packages/c31ecfe312733cd148b29153a67639c60c640b0f/1.21.11.json) | Java 21 and LWJGL 3.3.3 with GLFW | The SPIRV-Cross module is additive. No existing GLFW/core library was replaced. A physical-device launch remains unverified. |
+| [26.1.2](https://piston-meta.mojang.com/v1/packages/2e24cd7bdce60b3877c9099e16bd1da74e5eb6b7/26.1.2.json) | Java 25 and LWJGL 3.4.1 with GLFW | The client has no direct SPIRV-Cross member references. Its input setup calls newer GLFW preedit/IME interfaces. PR 293 reports a playable MobileGlues run on an M1 iPad with its wider set of changes. |
+| [26.2](https://piston-meta.mojang.com/v1/packages/014ad484f47f238930708435310d64482631a969/26.2.json) | Java 25, LWJGL 3.4.1 with GLFW, SPIRV-Cross, shaderc, Vulkan and VMA | All 15 direct SPIRV-Cross member references in the released client resolve in the added module. The fork now supplies the monitor-name and platform queries. New GLFW IME callbacks and renderer behavior still need validation. |
+| [26.3](https://piston-meta.mojang.com/v1/packages/1b9e8c024b5f63994b6fe842d1adec0ea25bc264/26.3.json) | Java 25 and LWJGL 3.4.3 with SDL | The client directly references 37 absent SDL classes in PR 293’s 3.4.1 library set. The report in issue 355 specifically fails to load SDL and refers to SDLPlatform. Validating a port requires an iOS SDL3 library and window, input, presentation and lifecycle tests. |
+
+The released client files were verified against Mojang’s manifest SHA-1 hashes. The acceptance check built the application’s merged LWJGL JAR and the pinned native C library on arm64 macOS, then used JDK 8 and 21 to parse a Khronos SPIR-V fixture, reflect resources and generate GLSL. This verifies the selected component on the host. The host also exercised the emulated platform query, display enumeration and monitor-name lookup. Native rendering and input on iOS still require a device run. [Original SPIRV-Cross report](https://github.com/AngelAuraMC/Amethyst-iOS/issues/261) · [SDL failure report](https://github.com/AngelAuraMC/Amethyst-iOS/issues/355)
