@@ -193,19 +193,71 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
 
 #pragma mark - Minecraft installation
 
+// Validate the cached or newly downloaded index before it can drive scheduling.
+static NSDictionary *readAssetIndex(NSString *path) {
+    NSDictionary *index = parseJSONFromFile(path);
+    if (![index isKindOfClass:NSDictionary.class] || ![index[@"objects"] isKindOfClass:NSDictionary.class]) return nil;
+    for (NSString *flag in @[@"virtual", @"map_to_resources"]) {
+        if (index[flag] && ![index[flag] isKindOfClass:NSNumber.class]) return nil;
+    }
+    NSCharacterSet *nonHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet;
+    for (NSString *name in index[@"objects"]) {
+        NSDictionary *entry = index[@"objects"][name];
+        if (!name.length || name.isAbsolutePath || [name.pathComponents containsObject:@".."] ||
+            ![entry isKindOfClass:NSDictionary.class]) return nil;
+        NSString *hash = entry[@"hash"];
+        if (![hash isKindOfClass:NSString.class] || hash.length != 40 || [hash rangeOfCharacterFromSet:nonHex].location != NSNotFound) return nil;
+        NSNumber *size = entry[@"size"];
+        if (size && (![size isKindOfClass:NSNumber.class] || size.longLongValue < 0)) return nil;
+    }
+    return index;
+}
+
 - (void)downloadAssetMetadataWithSuccess:(void (^)())success {
     NSDictionary *assetIndex = self.metadata[@"assetIndex"];
     if (!assetIndex) {
         success();
         return;
     }
-    NSString *name = [NSString stringWithFormat:@"assets/indexes/%@.json", assetIndex[@"id"]];
+    NSString *indexID = [assetIndex isKindOfClass:NSDictionary.class] ? assetIndex[@"id"] : nil;
+    if (![indexID isKindOfClass:NSString.class] || !indexID.length || ![indexID isEqual:indexID.lastPathComponent] ||
+        [indexID isEqual:@"."] || [indexID isEqual:@".."]) {
+        [self finishDownloadWithErrorString:@"Missing or invalid asset index name."];
+        return;
+    }
+    NSString *name = [NSString stringWithFormat:@"assets/indexes/%@.json", indexID];
     NSString *path = [@(getenv("POJAV_GAME_DIR")) stringByAppendingPathComponent:name];
     NSString *url = assetIndex[@"url"];
-    NSString *sha = url.stringByDeletingLastPathComponent.lastPathComponent;
-    NSUInteger size = [assetIndex[@"size"] unsignedLongLongValue];
+    NSString *sha = [assetIndex[@"sha1"] isKindOfClass:NSString.class] ? assetIndex[@"sha1"] : nil;
+    if (!sha.length && [url isKindOfClass:NSString.class]) {
+        NSString *directory = url.stringByDeletingLastPathComponent.lastPathComponent;
+        NSCharacterSet *nonHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet;
+        if (directory.length == 40 && [directory rangeOfCharacterFromSet:nonHex].location == NSNotFound) sha = directory;
+    }
+    NSNumber *reportedSize = assetIndex[@"size"];
+    NSUInteger size = [reportedSize isKindOfClass:NSNumber.class] && reportedSize.longLongValue > 0 ? reportedSize.unsignedLongLongValue : 0;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:path] && [self checkSHA:sha forFile:path altName:name]) {
+        NSDictionary *cached = readAssetIndex(path);
+        if (cached) {
+            self.metadata[@"assetIndexObj"] = cached;
+            success();
+            return;
+        }
+        NSError *error = nil;
+        if (![fm removeItemAtPath:path error:&error]) {
+            [self finishDownloadWithError:error file:name];
+            return;
+        }
+    }
     NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:sha altName:name toPath:path success:^{
-        self.metadata[@"assetIndexObj"] = parseJSONFromFile(path);
+        NSDictionary *index = readAssetIndex(path);
+        if (!index) {
+            [fm removeItemAtPath:path error:nil];
+            [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Invalid asset index: %@", name]];
+            return;
+        }
+        self.metadata[@"assetIndexObj"] = index;
         success();
     }];
     [task resume];
@@ -267,14 +319,11 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
         }
         virtualRoot = [[assetsRoot stringByAppendingPathComponent:@"virtual"] stringByAppendingPathComponent:indexID];
     }
+    BOOL namedPaths = virtualRoot != nil || [assets[@"map_to_resources"] boolValue];
+    NSMutableSet *objectHashes = namedPaths ? nil : [NSMutableSet new];
     for (NSString *name in assets[@"objects"]) {
         NSDictionary *object = assets[@"objects"][name];
-        NSString *hash = object[@"hash"];
-        if (hash.length != 40 || [hash rangeOfCharacterFromSet:
-            [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location != NSNotFound) {
-            [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Invalid asset hash for %@", name]];
-            return nil;
-        }
+        NSString *hash = [object[@"hash"] lowercaseString];
         NSString *pathname = [NSString stringWithFormat:@"%@/%@", [hash substringToIndex:2], hash];
         NSUInteger size = [object[@"size"] unsignedLongLongValue];
 
@@ -294,11 +343,11 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
             continue;
         }
 
+        // Several sound names can point to one physical file in the object store.
+        // Virtual assets and mapped resources each need their own named file.
+        if ([objectHashes containsObject:hash]) continue;
+        [objectHashes addObject:hash];
         if (virtualRoot) {
-            if (name.isAbsolutePath || [name.pathComponents containsObject:@".."] || !name.lastPathComponent.length) {
-                [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Invalid virtual asset name: %@", name]];
-                return nil;
-            }
             NSString *cachePath = path;
             path = [virtualRoot stringByAppendingPathComponent:name];
             // Reuse objects left by earlier versions, including on offline launches.
