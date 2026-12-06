@@ -24,7 +24,7 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
         self.authData[@"msaRefreshToken"] = response[@"refresh_token"];
         [self acquireXBLToken:response[@"access_token"] callback:callback];
     } failure:^(NSURLSessionDataTask *task, NSError *error) {
-        if (error.code == NSURLErrorDataNotAllowed) {
+        if (refresh && error.code == NSURLErrorDataNotAllowed) {
             // The account token is expired and offline
             self.authData[@"accessToken"] = @"offline";
             callback(nil, YES);
@@ -186,15 +186,23 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
             [uuid substringWithRange:NSMakeRange(20, 12)]
         ];
         self.authData[@"profilePicURL"] = [NSString stringWithFormat:@"https://mc-heads.net/head/%@/120", self.authData[@"profileId"]];
+        [self.authData removeObjectForKey:@"minecraftSkinURL"];
+        for (NSDictionary *skin in response[@"skins"]) {
+            if ([skin[@"state"] isEqualToString:@"ACTIVE"] && [skin[@"url"] isKindOfClass:NSString.class]) {
+                self.authData[@"minecraftSkinURL"] = skin[@"url"];
+                break;
+            }
+        }
         self.authData[@"oldusername"] = self.authData[@"username"];
         self.authData[@"username"] = response[@"name"];
         callback(nil, [self saveChanges]);
     } failure:^(NSURLSessionDataTask *task, NSError *error) {
         NSData *errorData = error.userInfo[AFNetworkingOperationFailingURLResponseDataErrorKey];
-        NSDictionary *errorDict = [NSJSONSerialization JSONObjectWithData: errorData options:kNilOptions error:nil];
+        NSDictionary *errorDict = errorData ? [NSJSONSerialization JSONObjectWithData:errorData options:kNilOptions error:nil] : nil;
         if ([errorDict[@"error"] isEqualToString:@"NOT_FOUND"]) {
             // If there is no profile, use the Xbox gamertag as username with Demo mode
             self.authData[@"profileId"] = @"00000000-0000-0000-0000-000000000000";
+            [self.authData removeObjectForKey:@"minecraftSkinURL"];
             self.authData[@"username"] = [NSString stringWithFormat:@"Demo.%@", self.authData[@"xboxGamertag"]];
 
             if ([self saveChanges]) {
@@ -216,14 +224,14 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
 
 - (void)refreshTokenWithCallback:(Callback)callback {
     // Move tokens to keychain if we haven't
-    if (!self.tokenData) {
-        showDialog(localize(@"Error", nil), @"Failed to load account tokens from keychain");
-        callback(nil, YES);
+    NSDictionary *tokens = self.tokenData;
+    if (![tokens[@"refreshToken"] length] || ![tokens[@"accessToken"] length]) {
+        callback(@"Failed to load account tokens from keychain. Please sign in again.", NO);
         return;
     }
 
     if ([NSDate.date timeIntervalSince1970] > [self.authData[@"expiresAt"] longValue]) {
-        [self acquireAccessToken:self.tokenData[@"refreshToken"] refresh:YES callback:callback];
+        [self acquireAccessToken:tokens[@"refreshToken"] refresh:YES callback:callback];
     } else {
         callback(nil, YES);
     }
@@ -254,6 +262,7 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
 }
 
 + (NSDictionary *)tokenDataOfProfile:(NSString *)profile {
+    if (!profile.length) return nil;
     NSDictionary *dict = [MicrosoftAuthenticator keychainQueryForKey:profile extraInfo:@{
         (id)kSecMatchLimit: (id)kSecMatchLimitOne,
         (id)kSecReturnData: (id)kCFBooleanTrue
@@ -262,7 +271,8 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)dict, &resultData);
     if (status == errSecSuccess) {
         NSError *error = nil;
-        NSDictionary *result = [NSKeyedUnarchiver unarchivedObjectOfClasses:@[NSDictionary.class, NSString.class] fromData:(__bridge NSData *)resultData error:nil];
+        NSSet *classes = [NSSet setWithObjects:NSDictionary.class, NSString.class, nil];
+        NSDictionary *result = [NSKeyedUnarchiver unarchivedObjectOfClasses:classes fromData:CFBridgingRelease(resultData) error:&error];
         if (error) {
             NSDebugLog(@"[MicrosoftAuthenticator] Failed to unarchive token data: %@", error);
         }
@@ -278,7 +288,7 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
 }
 
 - (BOOL)setAccessToken:(NSString *)accessToken refreshToken:(NSString *)refreshToken {
-    if (!accessToken || !refreshToken) {
+    if (!accessToken.length || !refreshToken.length || ![self.authData[@"xuid"] length]) {
         NSDebugLog(@"[MicrosoftAuthenticator] BUG: nil accessToken:%d, refreshToken:%d", !accessToken, !refreshToken);
         return NO;
     }
@@ -286,12 +296,18 @@ typedef void(^XSTSCallback)(NSString *xsts, NSString *uhs);
         @"accessToken": accessToken,
         @"refreshToken": refreshToken,
     } requiringSecureCoding:YES error:nil];
-    NSDictionary *dict = [MicrosoftAuthenticator keychainQueryForKey:self.authData[@"xuid"] extraInfo:@{
+    if (!data) return NO;
+    NSDictionary *query = [MicrosoftAuthenticator keychainQueryForKey:self.authData[@"xuid"] extraInfo:nil];
+    NSDictionary *values = @{
         (id)kSecAttrAccessible: (id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         (id)kSecValueData: data
-    }];
-    SecItemDelete((__bridge CFDictionaryRef)dict);
-    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)dict, NULL);
+    };
+    NSMutableDictionary *item = query.mutableCopy;
+    [item addEntriesFromDictionary:values];
+    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+    if (status == errSecDuplicateItem) {
+        status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)values);
+    }
     return status == errSecSuccess;
 }
 
