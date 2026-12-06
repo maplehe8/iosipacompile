@@ -11,7 +11,11 @@ public class PatchJNAAgent implements ClassFileTransformer {
     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
     ProtectionDomain protectionDomain, byte[] classfileBuffer) throws IllegalClassFormatException {
         byte[] transformeredByteCode = classfileBuffer;
-        if (className.equals("com/sun/jna/Platform")) {
+        if ("com/mojang/text2speech/Narrator".equals(className) ||
+            "com/mojang/text2speech/OperatingSystem".equals(className)) {
+            return NarratorPlatform.useIOS(classfileBuffer);
+        }
+        if ("com/sun/jna/Platform".equals(className)) {
             System.out.println("PatchJNAAgent: Replacing class");
             try {
                 InputStream inputStream = PatchJNAAgent.class.getClassLoader().getResourceAsStream("com/sun/jna/Platform.class.patch");
@@ -27,6 +31,7 @@ public class PatchJNAAgent implements ClassFileTransformer {
 
     public static void premain(String args, Instrumentation instrumentation) {
         System.out.println("PatchJNAAgent: premain called");
+        System.setProperty(NarratorPlatform.OS_PROPERTY, "iOS");
         instrumentation.addTransformer(new PatchJNAAgent());
     }
 }
