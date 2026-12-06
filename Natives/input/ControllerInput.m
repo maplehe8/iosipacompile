@@ -44,8 +44,10 @@ BOOL leftShiftHeld;
     NSArray *mapping = isGrabbing ? gameMap : menuMap;
     
     for (NSMutableDictionary *buttonDict in mapping) {
-        if ([buttonDict[@"gamepad_button"] isEqual:@(controllerKeycode)]) {
-            keycode = [buttonDict[@"keycode"] intValue];
+        id button = buttonDict[@"gamepad_button"];
+        id value = buttonDict[@"keycode"];
+        if ([button respondsToSelector:@selector(intValue)] && [button intValue] == controllerKeycode && [value respondsToSelector:@selector(intValue)]) {
+            keycode = [value intValue];
         }
     }
 
