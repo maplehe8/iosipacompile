@@ -2,9 +2,11 @@
 
 @class ModpackAPI;
 
+FOUNDATION_EXPORT NSString *const DownloadDisplayNameKey;
+
 @interface MinecraftResourceDownloadTask : NSObject
 @property NSProgress *progress, *textProgress;
-@property NSMutableArray *fileList, *progressList;
+- (NSArray<NSProgress *> *)downloadRowsIfCountChanged:(NSUInteger)count;
 @property NSMutableDictionary* metadata;
 @property(nonatomic, copy) void(^handleError)(void);
 

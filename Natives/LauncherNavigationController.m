@@ -19,7 +19,6 @@
 #import "utils.h"
 
 #import <objc/runtime.h>
-#include <sys/time.h>
 
 #define AUTORESIZE_MASKS UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin
 
@@ -29,6 +28,9 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 }
 
 @property(nonatomic) MinecraftResourceDownloadTask* task;
+@property(nonatomic) NSProgress *observedDownloadProgress;
+@property(nonatomic) NSTimeInterval lastSampleTime;
+@property(nonatomic) int64_t lastCompletedBytes;
 @property(nonatomic) UINavigationController* progressVC;
 @property(nonatomic) NSArray* globalToolbarItems;
 @property(nonatomic) PLPickerView* versionPickerView;
@@ -303,30 +305,50 @@ static void *ProgressObserverContext = &ProgressObserverContext;
         };
     }
 
-    self.task = [MinecraftResourceDownloadTask new];
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        __weak LauncherNavigationController *weakSelf = self;
-        self.task.handleError = ^{
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf setInteractionEnabled:YES forDownloading:YES];
-                weakSelf.task = nil;
-                weakSelf.progressVC = nil;
-            });
-        };
-        [self.task downloadVersion:object];
+    [self startDownload:^(MinecraftResourceDownloadTask *task) {
+        [task downloadVersion:object];
+    }];
+}
+
+- (void)startDownload:(void (^)(MinecraftResourceDownloadTask *task))start {
+    MinecraftResourceDownloadTask *task = [MinecraftResourceDownloadTask new];
+    self.task = task;
+    __weak LauncherNavigationController *weakSelf = self;
+    __weak MinecraftResourceDownloadTask *weakTask = task;
+    task.handleError = ^{
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.progressViewMain.observedProgress = self.task.progress;
-            [self.task.progress addObserver:self
-                forKeyPath:@"fractionCompleted"
-                options:NSKeyValueObservingOptionInitial
-                context:ProgressObserverContext];
+            LauncherNavigationController *controller = weakSelf;
+            if (!controller.task || controller.task != weakTask) return;
+            [controller finishTrackingDownload];
+        });
+    };
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        start(task);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.task != task || task.progress.cancelled) return;
+            self.lastSampleTime = NSProcessInfo.processInfo.systemUptime;
+            self.lastCompletedBytes = 0;
+            self.observedDownloadProgress = task.progress;
+            self.progressViewMain.observedProgress = task.progress;
+            [task.progress addObserver:self forKeyPath:@"fractionCompleted" options:NSKeyValueObservingOptionInitial context:ProgressObserverContext];
         });
     });
+}
+
+- (void)finishTrackingDownload {
+    [self.observedDownloadProgress removeObserver:self forKeyPath:@"fractionCompleted" context:ProgressObserverContext];
+    self.observedDownloadProgress = nil;
+    self.progressViewMain.observedProgress = nil;
+    [self.progressVC dismissViewControllerAnimated:NO completion:nil];
+    self.progressVC = nil;
+    self.task = nil;
+    [self setInteractionEnabled:YES forDownloading:YES];
 }
 
 - (void)performInstallOrShowDetails:(id)sender {
     BOOL usesBarButtonItem = [sender isKindOfClass:UIBarButtonItem.class];
     if (self.task) {
+        if (!self.observedDownloadProgress) return;
         if (!self.progressVC) {
             UIViewController *vc = [[DownloadProgressViewController alloc] initWithTask:self.task];
             self.progressVC = [[UINavigationController alloc] initWithRootViewController:vc];
@@ -357,41 +379,35 @@ static void *ProgressObserverContext = &ProgressObserverContext;
         return;
     }
 
-    // Calculate download speed and ETA
-    static CGFloat lastMsTime;
-    static NSUInteger lastSecTime, lastCompletedUnitCount;
-    NSProgress *progress = self.task.textProgress;
-    struct timeval tv;
-    gettimeofday(&tv, NULL); 
-    NSInteger completedUnitCount = self.task.progress.totalUnitCount * self.task.progress.fractionCompleted;
-    progress.completedUnitCount = completedUnitCount;
-    if (lastSecTime < tv.tv_sec) {
-        CGFloat currentTime = tv.tv_sec + tv.tv_usec / 1000000.0;
-        NSInteger throughput = (completedUnitCount - lastCompletedUnitCount) / (currentTime - lastMsTime);
-        progress.throughput = @(throughput);
-        progress.estimatedTimeRemaining = @((progress.totalUnitCount - completedUnitCount) / throughput);
-        lastCompletedUnitCount = completedUnitCount;
-        lastSecTime = tv.tv_sec;
-        lastMsTime = currentTime;
-    }
-
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSProgress *download = object;
+        if (self.observedDownloadProgress != download || download.cancelled) return;
+
+        NSProgress *progress = self.task.textProgress;
+        int64_t completed = download.totalUnitCount * download.fractionCompleted;
+        progress.totalUnitCount = download.totalUnitCount;
+        progress.completedUnitCount = completed;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        NSTimeInterval elapsed = now - self.lastSampleTime;
+        if (elapsed >= 1) {
+            int64_t rate = (completed - self.lastCompletedBytes) / elapsed;
+            progress.throughput = rate > 0 ? @(rate) : nil;
+            progress.estimatedTimeRemaining = rate > 0 ? @((download.totalUnitCount - completed) / rate) : nil;
+            self.lastCompletedBytes = completed;
+            self.lastSampleTime = now;
+        }
         self.progressText.text = progress.localizedAdditionalDescription;
 
-        if (!progress.finished) return;
-        [self.progressVC dismissModalViewControllerAnimated:NO];
-
-        self.progressViewMain.observedProgress = nil;
-        if (self.task.metadata) {
-            __block NSDictionary *metadata = self.task.metadata;
+        if (!download.finished) return;
+        NSDictionary *metadata = self.task.metadata;
+        [self finishTrackingDownload];
+        if (metadata) {
             [self invokeAfterJITEnabled:^{
                 UIKit_launchMinecraftSurfaceVC(self.view.window, metadata);
             }];
         } else {
             [self reloadProfileList];
         }
-        self.task = nil;
-        [self setInteractionEnabled:YES forDownloading:YES];
     });
 }
 
@@ -400,26 +416,10 @@ static void *ProgressObserverContext = &ProgressObserverContext;
         return;
     }
     [self setInteractionEnabled:NO forDownloading:YES];
-    self.task = [MinecraftResourceDownloadTask new];
     NSDictionary *userInfo = notification.userInfo;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        __weak LauncherNavigationController *weakSelf = self;
-        self.task.handleError = ^{
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf setInteractionEnabled:YES forDownloading:YES];
-                weakSelf.task = nil;
-                weakSelf.progressVC = nil;
-            });
-        };
-        [self.task downloadModpackFromAPI:notification.object detail:userInfo[@"detail"] atIndex:[userInfo[@"index"] unsignedLongValue]];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.progressViewMain.observedProgress = self.task.progress;
-            [self.task.progress addObserver:self
-                forKeyPath:@"fractionCompleted"
-                options:NSKeyValueObservingOptionInitial
-                context:ProgressObserverContext];
-        });
-    });
+    [self startDownload:^(MinecraftResourceDownloadTask *task) {
+        [task downloadModpackFromAPI:notification.object detail:userInfo[@"detail"] atIndex:[userInfo[@"index"] unsignedLongValue]];
+    }];
 }
 
 - (void)invokeAfterJITEnabled:(void(^)(void))handler {

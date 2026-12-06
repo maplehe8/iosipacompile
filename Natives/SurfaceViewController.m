@@ -393,17 +393,13 @@ static GameSurfaceView* pojavWindow;
 - (void)updateControlHiddenState:(BOOL)hide {
     for (UIView *view in self.ctrlView.subviews) {
         ControlButton *button = (ControlButton *)view;
-        if (!button.canBeHidden) continue;
-        BOOL hidden = hide || !(
-            (isGrabbing && [button.properties[@"displayInGame"] boolValue]) ||
-            (!isGrabbing && [button.properties[@"displayInMenu"] boolValue]));
-        if (!hidden && ![button isKindOfClass:ControlSubButton.class]) {
-            button.hidden = hidden;
-            if ([button isKindOfClass:ControlDrawer.class]) {
-                [(ControlDrawer *)button restoreButtonVisibility];
-            }
-        } else if (hidden) {
-            button.hidden = hidden;
+        // The drawer owns the visibility of its children, even after a grab change.
+        if ([button isKindOfClass:ControlSubButton.class]) continue;
+        if (button.canBeHidden) {
+            button.hidden = hide || !(isGrabbing ? button.displayInGame : button.displayInMenu);
+        }
+        if ([button isKindOfClass:ControlDrawer.class]) {
+            [(ControlDrawer *)button restoreButtonVisibility];
         }
     }
 }
@@ -422,7 +418,7 @@ static GameSurfaceView* pojavWindow;
     [self setNeedsUpdateOfPrefersPointerLocked];
 
     // Update buttons visibility
-    [self updateControlHiddenState:NO];
+    [self updateControlHiddenState:self.toggleHidden];
 }
 
 - (void)launchMinecraft {

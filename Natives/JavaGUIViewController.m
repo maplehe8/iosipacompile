@@ -401,15 +401,24 @@ dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         return _requiredJavaVersion = 0;
     }
 
-    uint32_t magic = OSSwapConstInt32(*(uint32_t*)mainClassData.bytes);
+    struct {
+        uint32_t magic;
+        uint16_t minor;
+        uint16_t major;
+    } header;
+    if (mainClassData.length < sizeof(header)) {
+        [self showErrorMessage:[NSString stringWithFormat:@"Truncated class header in %@", mainClass]];
+        return _requiredJavaVersion = 0;
+    }
+    [mainClassData getBytes:&header length:sizeof(header)];
+    uint32_t magic = OSSwapBigToHostInt32(header.magic);
     if (magic != 0xCAFEBABE) {
         [self showErrorMessage:[NSString stringWithFormat:@"Invalid magic number: 0x%x", magic]];
         return _requiredJavaVersion = 0;
     }
 
-    uint16_t *version = (uint16_t *)(mainClassData.bytes+sizeof(magic));
-    uint16_t minorVer = OSSwapConstInt16(version[0]);
-    uint16_t majorVer = OSSwapConstInt16(version[1]);
+    uint16_t minorVer = OSSwapBigToHostInt16(header.minor);
+    uint16_t majorVer = OSSwapBigToHostInt16(header.major);
     NSLog(@"[ModInstaller] Main class version: %u.%u", majorVer, minorVer);
 
     return _requiredJavaVersion = MAX(2, majorVer - 44);

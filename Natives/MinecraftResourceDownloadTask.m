@@ -10,8 +10,11 @@
 #import "ios_uikit_bridge.h"
 #import "utils.h"
 
+NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
+
 @interface MinecraftResourceDownloadTask ()
 @property AFURLSessionManager* manager;
+@property NSMutableArray<NSProgress *> *downloadRows;
 @end
 
 @implementation MinecraftResourceDownloadTask
@@ -23,8 +26,7 @@
     configuration.timeoutIntervalForRequest = 86400;
     //backgroundSessionConfigurationWithIdentifier:@"net.kdt.pojavlauncher.downloadtask"];
     self.manager = [[AFURLSessionManager alloc] initWithSessionConfiguration:configuration];
-    self.fileList = [NSMutableArray new];
-    self.progressList = [NSMutableArray new];
+    self.downloadRows = [NSMutableArray new];
     return self;
 }
 
@@ -42,14 +44,9 @@
     NSString *name = altName ?: path.lastPathComponent;
     NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
     __block NSProgress *progress;
-    __block NSURLSessionDownloadTask *task = [self.manager downloadTaskWithRequest:request progress:nil
+    NSURLSessionDownloadTask *task = [self.manager downloadTaskWithRequest:request progress:nil
     destination:^NSURL * _Nonnull(NSURL * _Nonnull targetPath, NSURLResponse * _Nonnull response) {
         NSLog(@"[MCDL] Downloading %@", name);
-        progress = [self.manager downloadProgressForTask:task];
-        if (!size && task) {
-            [self addDownloadTaskToProgress:task size:response.expectedContentLength];
-            [self.fileList addObject:name];
-        }
         [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         [NSFileManager.defaultManager removeItemAtPath:path error:nil];
         return [NSURL fileURLWithPath:path];
@@ -66,9 +63,9 @@
         }
     }];
 
-    if (size && task) {
-        [self addDownloadTaskToProgress:task size:size];
-        [self.fileList addObject:name];
+    if (task) {
+        progress = [self.manager downloadProgressForTask:task];
+        [self addDownloadProgress:progress size:size name:name];
     }
 
     return task;
@@ -78,16 +75,24 @@
     return [self createDownloadTask:url size:size sha:sha altName:altName toPath:path success:nil];
 }
 
-- (void)addDownloadTaskToProgress:(NSURLSessionDownloadTask *)task size:(NSInteger)size {
-    NSProgress *progress = [self.manager downloadProgressForTask:task];
+- (NSArray<NSProgress *> *)downloadRowsIfCountChanged:(NSUInteger)count {
+    @synchronized (self.downloadRows) {
+        return count == self.downloadRows.count ? nil : [self.downloadRows copy];
+    }
+}
+
+- (void)addDownloadProgress:(NSProgress *)progress size:(NSUInteger)size name:(NSString *)name {
     NSUInteger fileSize = size>0 ? size : 1;
     progress.kind = NSProgressKindFile;
     if (size > 0) {
         progress.totalUnitCount = fileSize;
     }
-    [self.progressList addObject:progress];
-    [self.progress addChild:progress withPendingUnitCount:fileSize];
+    [progress setUserInfoObject:name forKey:DownloadDisplayNameKey];
+    @synchronized (self.downloadRows) {
+        [self.downloadRows addObject:progress];
+    }
     self.progress.totalUnitCount += fileSize;
+    [self.progress addChild:progress withPendingUnitCount:fileSize];
     self.textProgress.totalUnitCount = self.progress.totalUnitCount;
 }
 
@@ -206,9 +211,26 @@
     if (!assets) {
         return @[];
     }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *assetsRoot = [NSString stringWithFormat:@"%s/assets", getenv("GAME_DIR")];
+    NSString *virtualRoot;
+    if ([assets[@"virtual"] boolValue]) {
+        NSString *indexID = self.metadata[@"assetIndex"][@"id"];
+        if (!indexID.length || ![indexID isEqualToString:indexID.lastPathComponent] ||
+            [indexID isEqualToString:@"."] || [indexID isEqualToString:@".."]) {
+            [self finishDownloadWithErrorString:@"Invalid virtual asset index name"];
+            return nil;
+        }
+        virtualRoot = [[assetsRoot stringByAppendingPathComponent:@"virtual"] stringByAppendingPathComponent:indexID];
+    }
     for (NSString *name in assets[@"objects"]) {
         NSDictionary *object = assets[@"objects"][name];
         NSString *hash = object[@"hash"];
+        if (hash.length != 40 || [hash rangeOfCharacterFromSet:
+            [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location != NSNotFound) {
+            [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Invalid asset hash for %@", name]];
+            return nil;
+        }
         NSString *pathname = [NSString stringWithFormat:@"%@/%@", [hash substringToIndex:2], hash];
         NSUInteger size = [object[@"size"] unsignedLongLongValue];
 
@@ -228,6 +250,25 @@
             continue;
         }
 
+        if (virtualRoot) {
+            if (name.isAbsolutePath || [name.pathComponents containsObject:@".."] || !name.lastPathComponent.length) {
+                [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Invalid virtual asset name: %@", name]];
+                return nil;
+            }
+            NSString *cachePath = path;
+            path = [virtualRoot stringByAppendingPathComponent:name];
+            // Reuse objects left by earlier versions, including on offline launches.
+            if (![fm fileExistsAtPath:path] && [fm fileExistsAtPath:cachePath] &&
+                [self checkSHA:hash forFile:cachePath altName:name]) {
+                NSError *error = nil;
+                if (![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES
+                                     attributes:nil error:&error] ||
+                    ![fm copyItemAtPath:cachePath toPath:path error:&error]) {
+                    [self finishDownloadWithError:error file:name];
+                    return nil;
+                }
+            }
+        }
         NSString *url = [NSString stringWithFormat:@"https://resources.download.minecraft.net/%@", pathname];
         NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:hash altName:name toPath:path success:nil];
         if (task) {
@@ -295,8 +336,9 @@
     self.progress = [NSProgress new];
     // Push 1 byte so it won't accidentally finish after downloading assets index
     self.progress.totalUnitCount = 1;
-    [self.fileList removeAllObjects];
-    [self.progressList removeAllObjects];
+    @synchronized (self.downloadRows) {
+        [self.downloadRows removeAllObjects];
+    }
 }
 
 - (void)finishDownloadWithErrorString:(NSString *)error {
