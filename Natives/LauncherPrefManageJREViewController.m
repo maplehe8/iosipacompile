@@ -35,6 +35,8 @@ static WFWorkflowProgressView* currentProgressView;
 @property(nonatomic) NSMutableArray<NSNumber *> *sortedJavaVersions;
 @property(nonatomic) NSArray<NSString *> *selectedRTTags;
 @property(nonatomic) NSMutableDictionary<NSString *, NSString *> *selectedRuntimes;
+@property(nonatomic) NSMutableDictionary<NSNumber *, NSString *> *selectedRuntimePaths;
+@property(nonatomic) NSMutableDictionary<NSString *, NSString *> *runtimeVersionLabels;
 @property(nonatomic) UIMenu* currentMenu;
 @property(nonatomic) NSIndexPath *installingIndexPath;
 @end
@@ -73,6 +75,7 @@ static NSString *preferenceForRuntime(NSString *directory) {
         @(DEFAULT_JRE): @[@"preference.manage_runtime.default.1165", @"preference.manage_runtime.default.117", @"launcher.menu.execute_jar"]
     }.mutableCopy;
     self.sortedJavaVersions = @[@(DEFAULT_JRE)].mutableCopy;
+    self.runtimeVersionLabels = [NSMutableDictionary new];
 
     self.selectedRTTags = @[@"1_16_5_older", @"1_17_newer", @"execute_jar"];
     self.selectedRuntimes = getPrefObject(@"java.java_homes");
@@ -84,6 +87,15 @@ static NSString *preferenceForRuntime(NSString *directory) {
 
     // Load WFWorkflowProgressView
     dlopen("/System/Library/PrivateFrameworks/WorkflowUIServices.framework/WorkflowUIServices", RTLD_GLOBAL);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    NSDictionary *previous = self.selectedRuntimePaths;
+    [self refreshSelectedRuntimePaths];
+    if (![previous isEqualToDictionary:self.selectedRuntimePaths]) {
+        [self.tableView reloadData];
+    }
 }
 
 + (void)actionCancelImportRuntime {
@@ -136,6 +148,8 @@ static NSString *preferenceForRuntime(NSString *directory) {
 
             if ((error || totalProgress.cancelled) && vc.installingIndexPath) {
                 [vc removeRuntimeAtIndexPath:vc.installingIndexPath];
+            } else {
+                [vc refreshSelectedRuntimePaths];
             }
             vc.installingIndexPath = nil;
             [vc.tableView reloadData];
@@ -197,9 +211,17 @@ static NSString *preferenceForRuntime(NSString *directory) {
     return cell;
 }
 
+- (void)refreshSelectedRuntimePaths {
+    self.selectedRuntimePaths = [NSMutableDictionary new];
+    for (NSNumber *version in self.sortedJavaVersions) {
+        if (version.intValue != DEFAULT_JRE && version.intValue != INVALID_JRE) {
+            self.selectedRuntimePaths[version] = getJavaHomeForVersion(version.stringValue, self.selectedRuntimes[version.stringValue]);
+        }
+    }
+}
+
 - (BOOL)isSelectedRuntime:(NSString *)directory version:(NSNumber *)version {
-    NSString *active = getJavaHomeForVersion(version.stringValue, self.selectedRuntimes[version.stringValue]);
-    return [directory isEqualToString:active];
+    return [directory isEqualToString:self.selectedRuntimePaths[version]];
 }
 
 - (UITableViewCell *)tableView:(nonnull UITableView *)tableView cellForRuntimeRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -243,7 +265,7 @@ static NSString *preferenceForRuntime(NSString *directory) {
             NSIndexPath *visible = [tableView indexPathForCell:cell];
             if (!visible || ![self.javaRuntimes[self.sortedJavaVersions[visible.section]][visible.row] isEqual:directory]) return;
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ - %@",
-                [self javaVersionForPath:directory],
+                self.runtimeVersionLabels[directory],
                 [NSByteCountFormatter stringFromByteCount:folderSize countStyle:NSByteCountFormatterCountStyleMemory]];
         });
     });
@@ -266,7 +288,13 @@ static NSString *preferenceForRuntime(NSString *directory) {
     NSNumber *version = self.sortedJavaVersions[indexPath.section];
     NSString *directory = self.javaRuntimes[version][indexPath.row];
     NSString *selection = preferenceForRuntime(directory);
-    if (![getJavaHomeForVersion(version.stringValue, selection) isEqualToString:directory]) return;
+    NSString *resolved = getJavaHomeForVersion(version.stringValue, selection);
+    if (![directory isEqualToString:resolved]) {
+        [self refreshSelectedRuntimePaths];
+        [tableView reloadSections:[NSIndexSet indexSetWithIndex:indexPath.section] withRowAnimation:UITableViewRowAnimationNone];
+        return;
+    }
+    self.selectedRuntimePaths[version] = resolved;
     self.selectedRuntimes[version.stringValue] = selection;
     setPrefObject(@"java.java_homes", self.selectedRuntimes);
     [tableView reloadSections:[NSIndexSet indexSetWithIndex:indexPath.section] withRowAnimation:UITableViewRowAnimationNone];
@@ -379,12 +407,11 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
     int major = version.intValue;
     return major > 0 ? @(major) : @(INVALID_JRE);
 }
-- (NSNumber *)majorVersionForPath:(NSString *)path {
-    return [self majorVersionForFullVersion:[self javaVersionForPath:path]];
-}
 
 - (NSIndexPath *)addRuntimePath:(NSString *)path {
-    NSNumber *majorVer = [self majorVersionForPath:path];
+    NSString *label = [self javaVersionForPath:path];
+    self.runtimeVersionLabels[path] = label;
+    NSNumber *majorVer = [self majorVersionForFullVersion:label];
     if (!self.javaRuntimes[majorVer]) {
         self.javaRuntimes[majorVer] = [NSMutableArray new];
         [self.sortedJavaVersions addObject:majorVer];
@@ -400,6 +427,7 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
     NSNumber *version = self.sortedJavaVersions[indexPath.section];
     NSMutableArray *paths = self.javaRuntimes[version];
     NSString *removed = paths[indexPath.row];
+    [self.runtimeVersionLabels removeObjectForKey:removed];
     [paths removeObjectAtIndex:indexPath.row];
     if (paths.count == 0) {
         [self.javaRuntimes removeObjectForKey:version];
@@ -418,6 +446,7 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
         }
     }
     setPrefObject(@"java.java_homes", self.selectedRuntimes);
+    [self refreshSelectedRuntimePaths];
 }
 
 - (void)listJREInPath:(NSString *)path {
