@@ -241,7 +241,7 @@ check:
 		$(info $(shell printf "%-20s" "$(v)") = $(value $(v)))) \
 	)
 
-native: dep_mg
+native: dep_mg dep_spvc
 	echo '[Amethyst v$(VERSION)] native - start'
 	mkdir -p $(WORKINGDIR)
 	cd $(WORKINGDIR) && cmake \
@@ -294,6 +294,18 @@ dep_mg:
 	cp $(WORKINGDIR)/mobileglues/libmobileglues.dylib $(WORKINGDIR)/libmobileglues.dylib
 	echo '[Amethyst v$(VERSION)] dep_mg - end'
 
+# The renderer links SPIRV-Cross statically. LWJGL loads its C API as a separate dylib.
+SPIRV_CROSS_DIR := Natives/external/MobileGlues/MobileGlues-cpp/3rdparty/SPIRV-Cross
+dep_spvc:
+	cmake -S "$(SPIRV_CROSS_DIR)" -B $(WORKINGDIR)/spirv-cross \
+		-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+		-DCMAKE_OSX_SYSROOT="$(SDKPATH)" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+		-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_BUILD_TYPE=Release \
+		-DSPIRV_CROSS_SHARED=ON -DSPIRV_CROSS_STATIC=OFF \
+		-DSPIRV_CROSS_CLI=OFF -DSPIRV_CROSS_ENABLE_TESTS=OFF
+	cmake --build $(WORKINGDIR)/spirv-cross -j$(JOBS) --target spirv-cross-c-shared
+	cp -L $(WORKINGDIR)/spirv-cross/libspirv-cross-c-shared.dylib $(WORKINGDIR)/libspirv-cross.dylib
+
 assets:
 	echo '[Amethyst v$(VERSION)] assets - start'
 	if [ '$(IOS)' = '0' ] && [ '$(DETECTPLAT)' = 'Darwin' ]; then \
@@ -321,6 +333,7 @@ payload: native dep_mg java jre assets
 	for dependency in AFNetworking DBNumberedSlider MobileGlues fishhook; do \
 		cp Natives/external/$$dependency/LICENSE $(WORKINGDIR)/AngelAuraAmethyst.app/Acknowledgements/$$dependency-LICENSE; \
 	done
+	cp "$(SPIRV_CROSS_DIR)/LICENSE" $(WORKINGDIR)/AngelAuraAmethyst.app/licenses/SPIRV-Cross.txt
 	cp $(WORKINGDIR)/*.dylib $(WORKINGDIR)/AngelAuraAmethyst.app/Frameworks/ || exit 1
 	cp -R $(SOURCEDIR)/JavaApp/libs/others/* $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
 	cp $(SOURCEDIR)/JavaApp/build/*.jar $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
