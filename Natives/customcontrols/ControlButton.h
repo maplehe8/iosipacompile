@@ -17,6 +17,9 @@
 
 + (id)buttonWithProperties:(NSMutableDictionary *)propArray;
 
+- (NSDictionary *)editingState;
+- (void)restoreEditingState:(NSDictionary *)state;
+
 - (CGFloat)calculateDynamicPos:(NSString *)string;
 - (BOOL)canSnap:(ControlButton *)button;
 - (NSString *)generateDynamicX:(CGFloat)x;

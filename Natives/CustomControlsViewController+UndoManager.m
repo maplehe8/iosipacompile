@@ -45,21 +45,21 @@
     NSNumber *index;
     if ([button isKindOfClass:ControlSubButton.class]) {
         ControlDrawer *parent = ((ControlSubButton *)button).parentDrawer;
-        index = @([parent.drawerData[@"buttonProperties"] indexOfObject:button.properties]);
-        [parent.buttons removeObject:button];
-        [parent.drawerData[@"buttonProperties"] removeObject:button.properties];
+        index = @([parent.drawerData[@"buttonProperties"] indexOfObjectIdenticalTo:button.properties]);
+        [parent.buttons removeObjectIdenticalTo:button];
+        [parent.drawerData[@"buttonProperties"] removeObjectIdenticalTo:button.properties];
         [parent syncButtons];
     } else if ([button isKindOfClass:ControlDrawer.class]) {
         ControlDrawer *drawer = (ControlDrawer *)button;
-        index = @([self.ctrlView.layoutDictionary[@"mDrawerDataList"] indexOfObject:drawer.drawerData]);
+        index = @([self.ctrlView.layoutDictionary[@"mDrawerDataList"] indexOfObjectIdenticalTo:drawer.drawerData]);
         [drawer.buttons makeObjectsPerformSelector:@selector(removeFromSuperview)];
-        [self.ctrlView.layoutDictionary[@"mDrawerDataList"] removeObject:drawer.drawerData];
+        [self.ctrlView.layoutDictionary[@"mDrawerDataList"] removeObjectIdenticalTo:drawer.drawerData];
     } else if ([button isKindOfClass:ControlJoystick.class]) {
-        index = @([self.ctrlView.layoutDictionary[@"mJoystickDataList"] indexOfObject:button.properties]);
-        [self.ctrlView.layoutDictionary[@"mJoystickDataList"] removeObject:button.properties];
+        index = @([self.ctrlView.layoutDictionary[@"mJoystickDataList"] indexOfObjectIdenticalTo:button.properties]);
+        [self.ctrlView.layoutDictionary[@"mJoystickDataList"] removeObjectIdenticalTo:button.properties];
     } else {
-        index = @([self.ctrlView.layoutDictionary[@"mControlDataList"] indexOfObject:button.properties]);
-        [self.ctrlView.layoutDictionary[@"mControlDataList"] removeObject:button.properties];
+        index = @([self.ctrlView.layoutDictionary[@"mControlDataList"] indexOfObjectIdenticalTo:button.properties]);
+        [self.ctrlView.layoutDictionary[@"mControlDataList"] removeObjectIdenticalTo:button.properties];
     }
     [button removeFromSuperview];
     self.resizeView.hidden = YES;
@@ -98,22 +98,21 @@
     self.resizeView.frame = CGRectMake(CGRectGetMaxX(button.frame), CGRectGetMaxY(button.frame), self.resizeView.frame.size.width, self.resizeView.frame.size.height);
 }
 
-- (void)doUpdateButton:(ControlButton *)button from:(NSMutableDictionary *)from to:(NSMutableDictionary *)to
+- (void)doUpdateButton:(ControlButton *)button from:(NSDictionary *)from to:(NSDictionary *)to
 {
+    @try {
+        [button restoreEditingState:to];
+        [button update];
+    } @catch (NSException *exception) {
+        [button restoreEditingState:from];
+        [button update];
+        @throw;
+    }
+
     NSUndoManager *undo = self.undoManager;
     [[undo prepareWithInvocationTarget:self] doUpdateButton:button from:to to:from];
     if (!undo.isUndoing) {
         undo.actionName = localize(@"Edit", nil);
-    }
-
-    [button.properties setDictionary:to];
-
-    @try {
-        [button update];
-    } @catch (NSException *exception) {
-        button.properties[@"dynamicX"] = to[@"dynamicX"] = from[@"dynamicX"];
-        button.properties[@"dynamicY"] = to[@"dynamicY"] = from[@"dynamicY"];
-        @throw exception;
     }
 }
 

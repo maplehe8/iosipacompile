@@ -87,6 +87,15 @@
     }
 }
 
+- (NSDictionary *)editingState {
+    return self.properties.copy;
+}
+
+- (void)restoreEditingState:(NSDictionary *)state {
+    // The layout serializes this same dictionary.
+    [self.properties setDictionary:state];
+}
+
 - (void)preProcessProperties {
     CGFloat currentScale = [((ControlLayout *)self.superview).layoutDictionary[@"scaledAt"] floatValue];
     CGFloat savedScale = getPrefFloat(@"control.button_scale");

@@ -12,6 +12,8 @@
 #import "PLAccountSkin.h"
 #import "TrackedTextField.h"
 #import "DownloadProgressViewController.h"
+#import "SurfaceViewController.h"
+#import "ios_uikit_bridge.h"
 
 extern bool isUseStackQueueCall;
 
@@ -46,7 +48,13 @@ UIEdgeInsets getDefaultSafeArea(void) { return UIEdgeInsetsZero; }
 void setPrefObject(NSString *key, id value) {}
 void setPrefBool(NSString *key, BOOL value) {}
 void openLink(UIViewController *vc, NSURL *url) {}
-void showDialog(NSString *title, NSString *message) {}
+UIViewController *currentVC(void) { return testWindow.rootViewController.presentedViewController ?: testWindow.rootViewController; }
+
+@implementation UIWindow (LauncherTestWindow)
++ (UIWindow *)mainWindow { return testWindow; }
+@end
+@implementation SurfaceViewController @end
+@implementation PLLogOutputView @end
 void customNSLog(const char *file, int line, const char *function, NSString *format, ...) {}
 NSMutableDictionary *parseJSONFromFile(NSString *path) { return [[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] options:NSJSONReadingMutableContainers error:nil] mutableCopy]; }
 
@@ -269,6 +277,54 @@ static void testDownloadDetails(void (^completion)(void)) {
     }];
 }
 
+static void waitForLaunchError(UIViewController *launcher, NSString *message, NSDate *deadline, void (^completion)(UIAlertController *)) {
+    UIAlertController *alert = (id)launcher.presentedViewController;
+    if ([alert isKindOfClass:UIAlertController.class] && alert.view.window == testWindow && !alert.isBeingPresented) {
+        require(testWindow.isKeyWindow && testWindow.rootViewController == launcher &&
+                alert.presentingViewController == launcher, @"Launch error belongs to the restored key launcher window");
+        require([alert.message isEqual:message] && alert.actions.count == 1 && alert.actions.firstObject.enabled,
+                @"The specific launch failure and its confirmation action are visible");
+        completion(alert);
+    } else if (deadline.timeIntervalSinceNow > 0) {
+        after(0.05, ^{ waitForLaunchError(launcher, message, deadline, completion); });
+    } else {
+        require(NO, @"Timed out waiting for the launch error on the restored launcher");
+    }
+}
+
+static void testLaunchErrors(void (^completion)(void)) {
+    UIViewController *launcher = testWindow.rootViewController;
+    NSString *memory = @"Insufficient contiguous virtual memory space. Increased Memory Limit entitlement is missing, please add it via GetMoreRam app.";
+    tmpRootVC = launcher;
+    testWindow.rootViewController = [UIViewController new];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ UIKit_showLaunchError(memory); });
+    waitForLaunchError(launcher, memory, [NSDate dateWithTimeIntervalSinceNow:5], ^(UIAlertController *alert) {
+        require(tmpRootVC == nil, @"Game launch failure restores the original launcher");
+        screenshot(@"game-launch-error.png");
+        [alert dismissViewControllerAnimated:YES completion:^{
+            UIViewController *installer = [UIViewController new];
+            installer.modalPresentationStyle = UIModalPresentationFullScreen;
+            [launcher presentViewController:installer animated:YES completion:nil];
+            NSString *missing = [NSString stringWithFormat:localize(@"java.error.missing_runtime", nil), @"example.jar", 21];
+            UIKit_showLaunchError(missing);
+            waitForLaunchError(launcher, missing, [NSDate dateWithTimeIntervalSinceNow:5], ^(UIAlertController *nextAlert) {
+                require(installer.presentingViewController == nil, @"Installer finishes dismissing before its launch error appears");
+                screenshot(@"installer-launch-error.png");
+                [nextAlert dismissViewControllerAnimated:YES completion:^{
+                    NSString *library = @"Could not load libjli.dylib";
+                    UIKit_showLaunchError(library);
+                    waitForLaunchError(launcher, library, [NSDate dateWithTimeIntervalSinceNow:5], ^(UIAlertController *libraryAlert) {
+                        [libraryAlert dismissViewControllerAnimated:YES completion:^{
+                            require(!launcher.presentedViewController && testWindow.isKeyWindow, @"Dismissing the error returns control to the launcher");
+                            completion();
+                        }];
+                    });
+                }];
+            });
+        }];
+    });
+}
+
 static void runTests(LauncherSplitViewController *split) {
     LauncherMenuViewController *menu = (id)[(UINavigationController *)split.viewControllers[0] viewControllers][0];
     [menu loadViewIfNeeded];
@@ -348,7 +404,7 @@ static void runTests(LauncherSplitViewController *split) {
             after(0.4, ^{
                 screenshot(@"final.png");
                 testCommittedIMEText();
-                testDownloadDetails(^{ report(nil); });
+                testDownloadDetails(^{ testLaunchErrors(^{ report(nil); }); });
             });
         });
     });

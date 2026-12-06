@@ -39,7 +39,7 @@ def main():
         app = Path(temporary) / "LauncherTests.app"
         app.mkdir()
         arch = "arm64" if platform.machine() == "arm64" else "x86_64"
-        sources = [Path(__file__).with_name("ui-test.m"), NATIVES / "LauncherMenuViewController.m", NATIVES / "LauncherSplitViewController.m", NATIVES / "AccountListViewController.m", NATIVES / "PLAccountSkin.m", NATIVES / "TrackedTextField.m", NATIVES / "DownloadProgressViewController.m", NATIVES / "MinecraftResourceDownloadTask.m", NATIVES / "MinecraftResourceUtils.m"]
+        sources = [Path(__file__).with_name("ui-test.m"), NATIVES / "LauncherMenuViewController.m", NATIVES / "LauncherSplitViewController.m", NATIVES / "AccountListViewController.m", NATIVES / "PLAccountSkin.m", NATIVES / "TrackedTextField.m", NATIVES / "DownloadProgressViewController.m", NATIVES / "MinecraftResourceDownloadTask.m", NATIVES / "MinecraftResourceUtils.m", NATIVES / "ios_uikit_bridge.m"]
         if args.baseline:
             original = Path(temporary) / "LauncherMenuViewController.m"
             original.write_text(command("git", "show", args.baseline_ref + ":Natives/LauncherMenuViewController.m"))

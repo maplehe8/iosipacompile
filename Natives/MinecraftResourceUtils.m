@@ -68,13 +68,11 @@
 + (void)tweakVersionJson:(NSMutableDictionary *)json {
     // Exclude some libraries
     for (NSMutableDictionary *library in json[@"libraries"]) {
-        library[@"skip"] = @(
-            // Exclude platform-dependant libraries
-            library[@"downloads"][@"classifiers"] != nil ||
-            library[@"natives"] != nil ||
-            // Exclude LWJGL libraries
-            [library[@"name"] hasPrefix:@"org.lwjgl"]
-        );
+        // An entry can supply a Java jar alongside desktop native classifiers.
+        // Coordinate-only native entries in old Forge profiles have no downloads.
+        BOOL nativeOnly = (library[@"downloads"][@"classifiers"] || library[@"natives"]) && !library[@"downloads"][@"artifact"];
+        library[@"skip"] = @(nativeOnly || [library[@"name"] hasPrefix:@"org.lwjgl"]);
+        if ([library[@"skip"] boolValue]) continue;
 
         NSArray *parts = [library[@"name"] componentsSeparatedByString:@":"];
         if (parts.count < 3) continue;
@@ -92,18 +90,24 @@
                 continue;
             }
             library[@"name"] = @"net.java.dev.jna:jna:5.13.0";
-            library[@"downloads"][@"artifact"][@"path"] = @"net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar";
-            library[@"downloads"][@"artifact"][@"url"] = @"https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar";
-            library[@"downloads"][@"artifact"][@"sha1"] = @"1200e7ebeedbe0d10062093f32925a912020e747";
+            library[@"downloads"] = @{@"artifact": @{
+                @"path": @"net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar",
+                @"url": @"https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar",
+                @"sha1": @"1200e7ebeedbe0d10062093f32925a912020e747",
+                @"size": @1879325
+            }};
         } else if ([library[@"name"] hasPrefix:@"org.ow2.asm:asm-all:"]) {
             // Early versions of the ASM library get repalced with 5.0.4 because Pojav's LWJGL is compiled for
             // Java 8, which is not supported by old ASM versions. Mod loaders like Forge, which depend on this
             // library, often include lwjgl in their class transformations, which causes errors with old ASM versions.
             if(version[0].intValue >= 5) continue;
             library[@"name"] = @"org.ow2.asm:asm-all:5.0.4";
-            library[@"downloads"][@"artifact"][@"path"] = @"org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar";
-            library[@"downloads"][@"artifact"][@"sha1"] = @"e6244859997b3d4237a552669279780876228909";
-            library[@"downloads"][@"artifact"][@"url"] = @"https://repo1.maven.org/maven2/org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar";
+            library[@"downloads"] = @{@"artifact": @{
+                @"path": @"org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar",
+                @"sha1": @"e6244859997b3d4237a552669279780876228909",
+                @"url": @"https://repo.maven.apache.org/maven2/org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar",
+                @"size": @241810
+            }};
         }
     }
 

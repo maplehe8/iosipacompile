@@ -23,6 +23,7 @@ import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,24 +57,39 @@ public final class Tools {
         String[] launchArgs = getMinecraftArgs(profile, versionInfo);
         // System.out.println("Minecraft Args: " + Arrays.toString(launchArgs));
 
-        final String launchClassPath = generateLaunchClassPath(versionInfo);
-
         System.out.println("Args init finished. Now starting game");
-
         PojavClassLoader loader = (PojavClassLoader) ClassLoader.getSystemClassLoader();
-        // add launcher.jar itself
-        for (String s : System.getProperty("java.class.path").split(":")) {
-            loader.appendToClassPathForInstrumentation(s);
-        }
-        for (String s : launchClassPath.split(":")) {
-            if (!s.isEmpty()) {
-                loader.addURL(new File(s).toURI().toURL());
-            }
-        }
-            
+        configureGameClassLoader(loader, versionInfo);
+
         Class<?> clazz = loader.loadClass(versionInfo.mainClass);
         Method method = clazz.getMethod("main", String[].class);
         method.invoke(null, new Object[]{launchArgs});
+    }
+
+    static void configureGameClassLoader(PojavClassLoader loader, JMinecraftVersionList.Version version) throws IOException, URISyntaxException {
+        String gameClassPath = generateLaunchClassPath(version);
+        File privateGson = null;
+        if ("net.minecraft.launchwrapper.Launch".equals(version.mainClass)) {
+            for (DependentLibrary lib : version.libraries) {
+                if (!lib._skip && lib.name.startsWith("com.google.code.gson:gson:") &&
+                    new File(DIR_HOME_LIBRARY, artifactToPath(lib)).isFile()) {
+                    privateGson = new File(Gson.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getCanonicalFile();
+                    break;
+                }
+            }
+        }
+        // LaunchWrapper builds its own game loader from these URLs. Keep the
+        // launcher's Gson in the parent when the game supplies its own version.
+        synchronized (loader) {
+            for (String path : System.getProperty("java.class.path").split(File.pathSeparator)) {
+                if (privateGson == null || !new File(path).getCanonicalFile().equals(privateGson)) {
+                    loader.appendToClassPathForInstrumentation(path);
+                }
+            }
+        }
+        for (String path : gameClassPath.split(File.pathSeparator)) {
+            if (!path.isEmpty()) loader.addURL(new File(path).toURI().toURL());
+        }
     }
 
     public static String[] getMinecraftArgs(MinecraftAccount profile, JMinecraftVersionList.Version versionInfo) {
@@ -259,7 +275,9 @@ public final class Tools {
         // Mojang’s versioned text2speech API must stay on the game classpath for mods.
         for (int i = 0; i < libraries.length; i++) {
             DependentLibrary libItem = libraries[i];
-            if (libItem.name.startsWith("net.java.dev.jna:platform:") ||
+            boolean nativeOnly = (libItem.natives != null || (libItem.downloads != null && libItem.downloads.classifiers != null))
+                && (libItem.downloads == null || libItem.downloads.artifact == null);
+            if (nativeOnly || libItem.name.startsWith("net.java.dev.jna:platform:") ||
                 libItem.name.startsWith("org.lwjgl") ||
                 libItem.name.startsWith("tv.twitch")) {
                     libItem._skip = true;
@@ -270,13 +288,15 @@ public final class Tools {
             if (libItem.name.startsWith("net.java.dev.jna:jna:")) {
                 // Special handling for LabyMod 1.8.9 and Forge 1.12.2(?)
                 // we have libjnidispatch 5.13.0 in Frameworks directory
-                if (Integer.parseInt(version[0]) >= 5 && Integer.parseInt(version[1]) >= 13) continue;
+                int major = Integer.parseInt(version[0]);
+                int minor = version.length > 1 ? Integer.parseInt(version[1]) : 0;
+                if (major > 5 || (major == 5 && minor >= 13)) continue;
                 //System.out.println("Library " + libItem.name + " has been changed to version 5.13.0");
                 
-createLibraryInfo(libItem);
+                createLibraryInfo(libItem);
                 libItem.name = "net.java.dev.jna:jna:5.13.0";
                 libItem.downloads.artifact.path = "net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar";
-                libItem.downloads.artifact.url = "https://libraries.minecraft.net/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar";
+                libItem.downloads.artifact.url = "https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.13.0/jna-5.13.0.jar";
             } else if (libItem.name.startsWith("org.ow2.asm:asm-all:")) {
                 if(Integer.parseInt(version[0]) >= 5) continue;
                 //System.out.println("Library " + libItem.name + " has been changed to version 5.0.4");
@@ -285,7 +305,7 @@ createLibraryInfo(libItem);
                 libItem.url = null;
                 libItem.downloads.artifact.path = "org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar";
                 libItem.downloads.artifact.sha1 = "e6244859997b3d4237a552669279780876228909";
-                libItem.downloads.artifact.url = "https://repo1.maven.org/maven2/org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar";
+                libItem.downloads.artifact.url = "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-all/5.0.4/asm-all-5.0.4.jar";
             }
         }
     }

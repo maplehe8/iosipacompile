@@ -45,14 +45,17 @@ UIEdgeInsets insets;
     [webView loadRequest:request];
     [self.view addSubview:webView];
 
-    if(!isJailbroken && getPrefBool(@"warnings.limited_ram_warn") && (roundf(NSProcessInfo.processInfo.physicalMemory / 0x1000000) < 3900)) {
-        // "This device has a limited amount of memory available."
-        [self showWarningAlert:@"limited_ram" hasPreference:YES exitWhenCompleted:NO];
-    }
-
     self.navigationItem.leftBarButtonItem = self.splitViewController.displayModeButtonItem;
     self.navigationItem.rightBarButtonItem = [sidebarViewController drawAccountButton];
     self.navigationItem.leftItemsSupplementBackButton = true;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    uint64_t memoryMiB = NSProcessInfo.processInfo.physicalMemory / (1024 * 1024);
+    if (!isJailbroken && memoryMiB < 3900 && getPrefBool(@"warnings.limited_ram_warn") && !self.presentedViewController) {
+        [self showWarningAlert:@"limited_ram" hasPreference:YES exitWhenCompleted:NO];
+    }
 }
 
 -(void)showWarningAlert:(NSString *)key hasPreference:(BOOL)isPreferenced exitWhenCompleted:(BOOL)shouldExit {

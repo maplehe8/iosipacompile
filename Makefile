@@ -138,24 +138,40 @@ METHOD_CHANGE_PLAT = \
 		vtool -arch arm64 -set-build-version $(1) 1.0 1.0 -replace -output $(2) $(2); \
 	fi \
 	
-# Function to package the application
+# Keep Payload as the primary bundle for dsym and deploy. Stage the second
+# variant separately when both are requested.
+PAYLOAD_ROOTS := $(OUTPUTDIR)
+SLIM_PAYLOAD_ROOT := $(OUTPUTDIR)
+ifeq ($(SLIMMED)$(SLIMMED_ONLY),10)
+SLIM_PAYLOAD_ROOT := $(OUTPUTDIR)/slimmed
+PAYLOAD_ROOTS += $(SLIM_PAYLOAD_ROOT)
+endif
+PACKAGE_SUFFIX := $(if $(filter 1,$(TROLLSTORE_JIT_ENT)),-trollstore.tipa,.ipa)
+FULL_PACKAGE := org.angelauramc.amethyst-$(VERSION)-$(PLATFORM_NAME)$(PACKAGE_SUFFIX)
+SLIM_PACKAGE := org.angelauramc.amethyst.slimmed-$(VERSION)-$(PLATFORM_NAME)$(PACKAGE_SUFFIX)
+
+# Build a fresh archive and replace the previous output only after zip succeeds.
+METHOD_ARCHIVE = ( \
+    cd "$(1)" && \
+    tmp=$$(mktemp -d "$(OUTPUTDIR)/.archive.XXXXXX") && \
+    trap 'rm -rf "$$tmp"' EXIT && \
+    zip --symlinks -qr "$$tmp/archive.zip" "$(3)" && \
+    mv -f "$$tmp/archive.zip" "$(OUTPUTDIR)/$(2)" \
+)
+
 METHOD_PACKAGE = \
-	if [ '$(TROLLSTORE_JIT_ENT)' == '1' ]; then \
-		IPA_SUFFIX="-trollstore.tipa"; \
-	else \
-		IPA_SUFFIX=".ipa"; \
-	fi; \
 	if [ '$(SLIMMED_ONLY)' = '0' ]; then \
-		zip --symlinks -r $(OUTPUTDIR)/org.angelauramc.amethyst-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload; \
+		$(call METHOD_ARCHIVE,$(OUTPUTDIR),$(FULL_PACKAGE),Payload) || exit 1; \
 	fi; \
 	if [ '$(SLIMMED)' = '1' ] || [ '$(SLIMMED_ONLY)' = '1' ]; then \
-		zip --symlinks -r $(OUTPUTDIR)/org.angelauramc.amethyst.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload --exclude='Payload/AngelAuraAmethyst.app/java_runtimes/*'; \
+		$(call METHOD_ARCHIVE,$(SLIM_PAYLOAD_ROOT),$(SLIM_PACKAGE),Payload) || exit 1; \
 	fi
 
 # Function to codesign binaries.
+CODESIGN_ENTITLEMENTS ?= $(SOURCEDIR)/entitlements.codesign.xml
 METHOD_CODESIGN = \
-	codesign --remove-signature $(2); \
-	codesign -f -s $(1) --generate-entitlement-der --entitlements entitlements.codesign.xml $(2); \
+	codesign --remove-signature "$(2)"; \
+	codesign -f -s "$(1)" --generate-entitlement-der --entitlements "$(CODESIGN_ENTITLEMENTS)" "$(2)"; \
 	printf 'File: '; printf $(2); printf ', Codesigned with team: '; printf $(1); printf '\n'
 
 # Function to run code when finding Mach-O files.
@@ -339,22 +355,29 @@ payload: native dep_mg java jre assets
 	cp $(SOURCEDIR)/JavaApp/build/*.jar $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
 	cp -R $(SOURCEDIR)/JavaApp/libs/caciocavallo/* $(WORKINGDIR)/AngelAuraAmethyst.app/libs_caciocavallo || exit 1
 	cp -R $(SOURCEDIR)/JavaApp/libs/caciocavallo17/* $(WORKINGDIR)/AngelAuraAmethyst.app/libs_caciocavallo17 || exit 1
-	$(call METHOD_DIRCHECK,$(OUTPUTDIR)/Payload)
-	cp -R $(WORKINGDIR)/AngelAuraAmethyst.app $(OUTPUTDIR)/Payload
-	if [ '$(SLIMMED_ONLY)' != '1' ]; then \
-		cp -R $(OUTPUTDIR)/java_runtimes $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app; \
-	fi
-	ldid -S $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app; \
-	if [ '$(TROLLSTORE_JIT_ENT)' == '1' ]; then \
-		ldid -S$(SOURCEDIR)/entitlements.trollstore.xml $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/AngelAuraAmethyst; \
-	elif [ '$(PLATFORM)' == '6' ]; then \
-		ldid -S$(SOURCEDIR)/entitlements.codesign.xml $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/AngelAuraAmethyst; \
-	else \
-		ldid -S$(SOURCEDIR)/entitlements.sideload.xml $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/AngelAuraAmethyst; \
-	fi
-	chmod -R 755 $(OUTPUTDIR)/Payload
+	for root in $(PAYLOAD_ROOTS); do \
+		app="$$root/Payload/AngelAuraAmethyst.app"; \
+		rm -rf "$$root/Payload"; \
+		mkdir -p "$$root/Payload"; \
+		cp -R $(WORKINGDIR)/AngelAuraAmethyst.app "$$app"; \
+		rm -rf "$$app/java_runtimes"; \
+		if [ "$$root" = "$(OUTPUTDIR)" ] && [ '$(SLIMMED_ONLY)' != '1' ]; then \
+			cp -R $(OUTPUTDIR)/java_runtimes "$$app"; \
+		fi; \
+		if [ '$(PLATFORM)' != '2' ]; then \
+			$(call METHOD_MACHO,"$$app",$(call METHOD_CHANGE_PLAT,$(PLATFORM),$$file)); \
+		fi; \
+		ldid -S "$$app"; \
+		if [ '$(TROLLSTORE_JIT_ENT)' == '1' ]; then \
+			ldid -S$(SOURCEDIR)/entitlements.trollstore.xml "$$app/AngelAuraAmethyst"; \
+		elif [ '$(PLATFORM)' == '6' ]; then \
+			ldid -S$(SOURCEDIR)/entitlements.codesign.xml "$$app/AngelAuraAmethyst"; \
+		else \
+			ldid -S$(SOURCEDIR)/entitlements.sideload.xml "$$app/AngelAuraAmethyst"; \
+		fi; \
+		chmod -R 755 "$$root/Payload"; \
+	done
 	if [ '$(PLATFORM)' != '2' ]; then \
-		$(call METHOD_MACHO,$(OUTPUTDIR)/Payload/AngelAuraAmethyst.app,$(call METHOD_CHANGE_PLAT,$(PLATFORM),$$file)); \
 		$(call METHOD_MACHO,$(OUTPUTDIR)/java_runtimes,$(call METHOD_CHANGE_PLAT,$(PLATFORM),$$file)); \
 	fi
 	echo '[Amethyst v$(VERSION)] payload - end'
@@ -376,9 +399,9 @@ deploy:
 		else \
 			$(call METHOD_PACKAGE); \
 			if [ '$(SLIMMED_ONLY)' = '0' ]; then \
-				open $(OUTPUTDIR)/net.kdt.pojavlauncher-$(VERSION)-$(PLATFORM_NAME).ipa; \
+				open $(OUTPUTDIR)/$(FULL_PACKAGE); \
 			else \
-				open $(OUTPUTDIR)/net.kdt.pojavlauncher.slimmed-$(VERSION)-$(PLATFORM_NAME).ipa; \
+				open $(OUTPUTDIR)/$(SLIM_PACKAGE); \
 			fi; \
 		fi; \
 	else \
@@ -389,15 +412,15 @@ deploy:
 package: payload
 	echo '[Amethyst v$(VERSION)] package - start'
 	if [ '$(TEAMID)' != '-1' ] && [ '$(SIGNING_TEAMID)' != '-1' ] && [ -f '$(PROVISIONING)' ] && [ '$(DETECTPLAT)' = 'Darwin' ]; then \
-		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n	<key>application-identifier</key>\n	<string>$(TEAMID).org.angelauramc.amethyst</string>\n	<key>com.apple.developer.team-identifier</key>\n	<string>$(TEAMID)</string>\n	<key>get-task-allow</key>\n	<true/>\n	<key>keychain-access-groups</key>\n	<array>\n	<string>$(TEAMID).*</string>\n	<string>com.apple.token</string>\n	</array>\n</dict>\n</plist>' > entitlements.codesign.xml; \
-		$(MAKE) codesign; \
-		rm -rf entitlements.codesign.xml; \
+		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n	<key>application-identifier</key>\n	<string>$(TEAMID).org.angelauramc.amethyst</string>\n	<key>com.apple.developer.team-identifier</key>\n	<string>$(TEAMID)</string>\n	<key>get-task-allow</key>\n	<true/>\n	<key>keychain-access-groups</key>\n	<array>\n	<string>$(TEAMID).*</string>\n	<string>com.apple.token</string>\n	</array>\n</dict>\n</plist>' > "$(OUTPUTDIR)/entitlements.codesign.xml"; \
+		$(MAKE) codesign CODESIGN_ENTITLEMENTS="$(OUTPUTDIR)/entitlements.codesign.xml"; \
+		rm -f "$(OUTPUTDIR)/entitlements.codesign.xml"; \
 	else \
 		echo 'Skipped codesigning. If not intentional, check your variables.'; \
 	fi
 	cd $(OUTPUTDIR); \
 	$(call METHOD_PACKAGE); \
-	zip --symlinks -r $(OUTPUTDIR)/java_runtimes.zip java_runtimes; \
+	$(call METHOD_ARCHIVE,$(OUTPUTDIR),java_runtimes.zip,java_runtimes) || exit 1; \
 	echo '[Amethyst v$(VERSION)] package - end'
 	
 dsym: payload
@@ -407,8 +430,12 @@ dsym: payload
 	
 codesign:
 	echo '[Amethyst v$(VERSION)] codesign - start'
-	cp '$(PROVISIONING)' $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/embedded.mobileprovision
-	$(call METHOD_MACHO,$(OUTPUTDIR)/Payload/AngelAuraAmethyst.app,$(call METHOD_CODESIGN,$(SIGNING_TEAMID),$$file))
+	for root in $(PAYLOAD_ROOTS); do \
+		app="$$root/Payload/AngelAuraAmethyst.app"; \
+		cp '$(PROVISIONING)' "$$app/embedded.mobileprovision"; \
+		$(call METHOD_MACHO,"$$app",$(call METHOD_CODESIGN,$(SIGNING_TEAMID),$$file)); \
+		codesign -f -s "$(SIGNING_TEAMID)" --generate-entitlement-der --entitlements "$(CODESIGN_ENTITLEMENTS)" "$$app"; \
+	done
 	$(call METHOD_MACHO,$(OUTPUTDIR)/java_runtimes,$(call METHOD_CODESIGN,$(SIGNING_TEAMID),$$file))
 	echo '[Amethyst v$(VERSION)] codesign - end'
 
