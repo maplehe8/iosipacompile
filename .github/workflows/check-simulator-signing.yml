@@ -1,0 +1,68 @@
+name: Test standard development signing on the Simulator product
+on:
+  push:
+    branches: [sim-title-screen-checks]
+    paths: [.github/workflows/check-simulator-signing.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed:
+    name: Simulator development build for Minecraft ${{ matrix.version }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {version: '26.2', model: 'iPhone 12 mini'}
+          - {version: '1.20.4', model: 'iPad Pro (12.9-inch) (6th generation)'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/launcher
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: title-check-simulator-package
+          run-id: 47701842686
+          github-token: ${{ github.token }}
+          path: package
+      - name: Apply a standard local developer signature to the simulator app
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          unzip -q package/*.ipa -d "$RUNNER_TEMP/title-check"
+          app="$RUNNER_TEMP/title-check/Payload/AngelAuraAmethyst.app"
+          xcrun vtool -show-build "$app/AngelAuraAmethyst" | tee evidence/executable-platform.txt
+          grep -Eq 'platform +IOSSIMULATOR' evidence/executable-platform.txt
+          codesign --force --sign - --timestamp=none "$app" 2>&1 | tee evidence/developer-sign.txt
+          codesign --verify --verbose=2 "$app" 2>&1 | tee evidence/developer-verify.txt
+      - name: Launch using the same device, profile and screen capture checks
+        env:
+          MODEL: ${{ matrix.model }}
+          GAME: ${{ matrix.version }}
+        run: |
+          python3 tools/launcher/replay-title.py --model "$MODEL" --version "$GAME" \
+            --app "$RUNNER_TEMP/title-check/Payload/AngelAuraAmethyst.app" --output evidence
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: development-signed-frames-${{ matrix.version }}
+          path: |
+            evidence/*.jpg
+            evidence/*.json
+            evidence/*.txt
+            evidence/*.ips
+            evidence/ui/result.json
+            evidence/ui/*.png
+            evidence/ui/xcodebuild.log
+          retention-days: 14
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: development-signed-video-${{ matrix.version }}
+          path: evidence/launch.mp4
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: ignore
