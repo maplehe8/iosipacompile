@@ -161,6 +161,10 @@
 }
 
 - (void)loadControlFile:(NSString *)file {
+    [self.undoManager removeAllActions];
+    self.currentGesture = nil;
+    self.resizeView.target = nil;
+    self.resizeView.hidden = YES;
     [self.ctrlView loadControlFile:file];
     for (ControlButton *button in self.ctrlView.subviews) {
         [button addGestureRecognizer:[[UITapGestureRecognizer alloc]
@@ -603,7 +607,7 @@ CGFloat currentY;
 
 @property(nonatomic) NSMutableArray *keyCodeMap, *keyValueMap;
 @property(nonatomic) NSArray *arrOrientation, *arrVisibility;
-@property(nonatomic) NSMutableDictionary* oldProperties;
+@property(nonatomic) NSDictionary *stateBeforeEdit;
 
 @property UITextField *activeField;
 @property(nonatomic) UIScrollView* scrollView;
@@ -635,7 +639,7 @@ CGFloat currentY;
     self.keyValueMap = [[NSMutableArray alloc] init];
     initKeycodeTable(self.keyCodeMap, self.keyValueMap);
 
-    self.oldProperties = self.targetButton.properties.mutableCopy;
+    self.stateBeforeEdit = self.targetButton.editingState;
     currentY = 6.0;
 
     CGFloat shortest = MIN(self.view.frame.size.width, self.view.frame.size.height);
@@ -899,8 +903,7 @@ CGFloat currentY;
 
 #pragma mark - Control editor
 - (void)actionEditCancel {
-    // The layout owns this dictionary and serializes it when the user saves.
-    [self.targetButton.properties setDictionary:self.oldProperties];
+    [self.targetButton restoreEditingState:self.stateBeforeEdit];
     [self.targetButton update];
     [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -913,11 +916,9 @@ CGFloat currentY;
     self.targetButton.properties[@"passThruEnabled"] = @(self.switchMousePass.isOn);
     self.targetButton.properties[@"isSwipeable"] = @(self.switchSwipeable.isOn);
 
-    NSMutableDictionary *newProperties = self.targetButton.properties.mutableCopy;
-
     [(CustomControlsViewController *)self.presentingViewController
-        doUpdateButton:self.targetButton from:self.oldProperties to:newProperties];
-    self.oldProperties = nil;
+        doUpdateButton:self.targetButton from:self.stateBeforeEdit to:self.targetButton.editingState];
+    self.stateBeforeEdit = nil;
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 

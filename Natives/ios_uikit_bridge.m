@@ -11,16 +11,15 @@
 #include "ios_uikit_bridge.h"
 #include "utils.h"
 
+static UIAlertController *dialog(NSString *title, NSString *message) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDefault handler:nil]];
+    return alert;
+}
+
 void internal_showDialog(NSString* title, NSString* message) {
     NSLog(@"[UI] Dialog shown: %@: %@", title, message);
-
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
-        message:message
-        preferredStyle:UIAlertControllerStyleAlert];
-    //text.dataDetectorTypes = UIDataDetectorTypeLink;
-    UIAlertAction* okAction = [UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDefault handler:nil];
-    [alert addAction:okAction];
-
+    UIAlertController *alert = dialog(title, message);
     UIWindow *alertWindow = [[UIWindow alloc] initWithWindowScene:UIWindow.mainWindow.windowScene];
     alertWindow.frame = UIScreen.mainScreen.bounds;
     alertWindow.rootViewController = [UIViewController new];
@@ -124,33 +123,61 @@ void UIKit_launchMinecraftSurfaceVC(UIWindow* window, NSDictionary* metadata) {
     });
 }
 
-void UIKit_returnToSplitView() {
-    // Researching memory-safe ways to return from SurfaceViewController to the split view
-    // so that the app doesn't close when quitting the game (similar behaviour to Android)
+static void returnToLauncher(NSString *errorMessage) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *window = UIWindow.mainWindow;
+        UIViewController *root = window.rootViewController;
+        void (^showError)(void) = ^{
+            if (!errorMessage) return;
+            UIViewController *presenter = window.rootViewController;
+            while (presenter.presentedViewController) {
+                presenter = presenter.presentedViewController;
+            }
+            NSLog(@"[UI] Showing launch error: %@", errorMessage);
+            [presenter presentViewController:dialog(localize(@"Error", nil), errorMessage) animated:YES completion:nil];
+        };
 
-        // Return from JavaGUIViewController
-        if ([window.rootViewController isKindOfClass:LauncherSplitViewController.class]) {
-            [currentVC() dismissViewControllerAnimated:YES completion:nil];
+        if ([root isKindOfClass:LauncherSplitViewController.class]) {
+            // An installer can fail while UIKit is still presenting its view.
+            UIViewController *installer = root.presentedViewController;
+            __block BOOL handled = NO;
+            void (^dismissInstaller)(void) = ^{
+                // A coordinator can invoke its completion even if registration returned NO.
+                if (handled) return;
+                handled = YES;
+                if (installer && root.presentedViewController == installer) {
+                    [root dismissViewControllerAnimated:YES completion:showError];
+                } else {
+                    showError();
+                }
+            };
+            id<UIViewControllerTransitionCoordinator> transition = installer.transitionCoordinator;
+            if (![transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                dispatch_async(dispatch_get_main_queue(), dismissInstaller);
+            }]) {
+                dispatch_async(dispatch_get_main_queue(), dismissInstaller);
+            }
             return;
         }
 
-        // Return from SurfaceViewController
         [UIView animateWithDuration:0.2 animations:^{
             window.alpha = 0;
-        } completion:^(BOOL b){
-            [window resignKeyWindow];
+        } completion:^(BOOL finished) {
             window.alpha = 1;
-            if (tmpRootVC) {
-                window.rootViewController = tmpRootVC;
-                tmpRootVC = nil;
-            } else {
-                window.rootViewController = [[LauncherSplitViewController alloc] initWithStyle:UISplitViewControllerStyleDoubleColumn];
-            }
+            window.rootViewController = tmpRootVC ?: [[LauncherSplitViewController alloc] initWithStyle:UISplitViewControllerStyleDoubleColumn];
+            tmpRootVC = nil;
             [window makeKeyAndVisible];
+            showError();
         }];
     });
+}
+
+void UIKit_returnToSplitView(void) {
+    returnToLauncher(nil);
+}
+
+void UIKit_showLaunchError(NSString *message) {
+    returnToLauncher(message);
 }
 
 void launchInitialViewController(UIWindow *window) {

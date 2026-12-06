@@ -10,7 +10,6 @@
 
 #include <dlfcn.h>
 #include <lzma.h>
-#include <objc/runtime.h>
 
 // 0 is reserved for default pickers
 // INT_MAX is reserved for invalid runtimes
@@ -37,7 +36,7 @@ static WFWorkflowProgressView* currentProgressView;
 @property(nonatomic) NSArray<NSString *> *selectedRTTags;
 @property(nonatomic) NSMutableDictionary<NSString *, NSString *> *selectedRuntimes;
 @property(nonatomic) UIMenu* currentMenu;
-@property(nonatomic, weak) NSIndexPath* installingIndexPath;
+@property(nonatomic) NSIndexPath *installingIndexPath;
 @end
 
 @implementation LauncherPrefManageJREViewController
@@ -49,6 +48,15 @@ static WFWorkflowProgressView* currentProgressView;
         return nil;
     }
     return (id)nav.topViewController;
+}
+
+static BOOL isBundledRuntime(NSString *directory) {
+    NSString *bundledRoot = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"java_runtimes"];
+    return [directory.stringByDeletingLastPathComponent isEqualToString:bundledRoot];
+}
+
+static NSString *preferenceForRuntime(NSString *directory) {
+    return isBundledRuntime(directory) ? @"internal" : directory.lastPathComponent;
 }
 
 - (void)viewDidLoad
@@ -71,8 +79,8 @@ static WFWorkflowProgressView* currentProgressView;
 
     NSString *internalPath = [NSString stringWithFormat:@"%@/java_runtimes", NSBundle.mainBundle.bundlePath];
     NSString *externalPath = [NSString stringWithFormat:@"%s/java_runtimes", getenv("POJAV_HOME")];
-    [self listJREInPath:internalPath markInternal:YES];
-    [self listJREInPath:externalPath markInternal:NO];
+    [self listJREInPath:internalPath];
+    [self listJREInPath:externalPath];
 
     // Load WFWorkflowProgressView
     dlopen("/System/Library/PrivateFrameworks/WorkflowUIServices.framework/WorkflowUIServices", RTLD_GLOBAL);
@@ -128,10 +136,6 @@ static WFWorkflowProgressView* currentProgressView;
 
             if ((error || totalProgress.cancelled) && vc.installingIndexPath) {
                 [vc removeRuntimeAtIndexPath:vc.installingIndexPath];
-            } else {
-                NSNumber *version = self.sortedJavaVersions[vc.installingIndexPath.section];
-                NSString *name = self.javaRuntimes[version][vc.installingIndexPath.row];
-                objc_setAssociatedObject(name, @"installing", @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             vc.installingIndexPath = nil;
             [vc.tableView reloadData];
@@ -193,15 +197,21 @@ static WFWorkflowProgressView* currentProgressView;
     return cell;
 }
 
+- (BOOL)isSelectedRuntime:(NSString *)directory version:(NSNumber *)version {
+    NSString *active = getJavaHomeForVersion(version.stringValue, self.selectedRuntimes[version.stringValue]);
+    return [directory isEqualToString:active];
+}
+
 - (UITableViewCell *)tableView:(nonnull UITableView *)tableView cellForRuntimeRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"RTCell"];
     if (cell == nil) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"RTCell"];
     }
     NSNumber *version = self.sortedJavaVersions[indexPath.section];
-    NSString *name = self.javaRuntimes[version][indexPath.row];
-    BOOL isInternal = [objc_getAssociatedObject(name, @"internalJRE") boolValue];
-    BOOL isInstalling = [objc_getAssociatedObject(name, @"installing") boolValue];
+    NSString *directory = self.javaRuntimes[version][indexPath.row];
+    NSString *name = directory.lastPathComponent;
+    BOOL isInternal = isBundledRuntime(directory);
+    BOOL isInstalling = [indexPath isEqual:self.installingIndexPath];
     if (isInternal) {
         cell.textLabel.text = [NSString stringWithFormat:@"[Internal] %@", name];
     } else {
@@ -209,8 +219,6 @@ static WFWorkflowProgressView* currentProgressView;
     }
 
     if (isInstalling) {
-        self.installingIndexPath = indexPath;
-
         LauncherNavigationController *nav = (id)self.navigationController;
         if (!currentProgressView) {
             currentProgressView = [[NSClassFromString(@"WFWorkflowProgressView") alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
@@ -224,22 +232,16 @@ static WFWorkflowProgressView* currentProgressView;
         cell.accessoryView = nil;
     }
 
-    // Set checkmark; with internal runtime it's a bit tricky to check
-    if ([self.selectedRuntimes[version.stringValue] isEqualToString:name] ||
-      (isInternal && [self.selectedRuntimes[version.stringValue] isEqualToString:@"internal"])) {
-        cell.accessoryType = UITableViewCellAccessoryCheckmark;
-    } else {
-        cell.accessoryType = UITableViewCellAccessoryNone;
-    }
+    cell.accessoryType = [self isSelectedRuntime:directory version:version] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
 
     // Display size
+    cell.detailTextLabel.text = nil;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         unsigned long long folderSize = 0;
-        NSString *directory = [NSString stringWithFormat:@"%@/java_runtimes/%@",
-            isInternal ? NSBundle.mainBundle.bundlePath : @(getenv("POJAV_HOME")),
-            name];
         [NSFileManager.defaultManager nr_getAllocatedSize:&folderSize ofDirectoryAtURL:[NSURL fileURLWithPath:directory] error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
+            NSIndexPath *visible = [tableView indexPathForCell:cell];
+            if (!visible || ![self.javaRuntimes[self.sortedJavaVersions[visible.section]][visible.row] isEqual:directory]) return;
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ - %@",
                 [self javaVersionForPath:directory],
                 [NSByteCountFormatter stringFromByteCount:folderSize countStyle:NSByteCountFormatterCountStyleMemory]];
@@ -262,25 +264,12 @@ static WFWorkflowProgressView* currentProgressView;
 
     // Update preference
     NSNumber *version = self.sortedJavaVersions[indexPath.section];
-    NSString *name = self.javaRuntimes[version][indexPath.row];
-    BOOL isInternal = [objc_getAssociatedObject(name, @"internalJRE") boolValue];
-    if (isInternal) {
-        self.selectedRuntimes[version.stringValue] = @"internal";
-    } else {
-        self.selectedRuntimes[version.stringValue] = name;
-    }
+    NSString *directory = self.javaRuntimes[version][indexPath.row];
+    NSString *selection = preferenceForRuntime(directory);
+    if (![getJavaHomeForVersion(version.stringValue, selection) isEqualToString:directory]) return;
+    self.selectedRuntimes[version.stringValue] = selection;
     setPrefObject(@"java.java_homes", self.selectedRuntimes);
-
-    // Update checkmark
-    NSInteger runtimeCount = [self tableView:tableView numberOfRowsInSection:indexPath.section];
-    for (int i = 0; i < runtimeCount; i++) {
-        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:i inSection:indexPath.section]];
-        if (i == indexPath.row) {
-            cell.accessoryType = UITableViewCellAccessoryCheckmark;
-        } else {
-            cell.accessoryType = UITableViewCellAccessoryNone;
-        }
-    }
+    [tableView reloadSections:[NSIndexSet indexSetWithIndex:indexPath.section] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 #pragma mark Context Menu configuration
@@ -340,17 +329,18 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath
 {
-    if (editingStyle != UITableViewCellEditingStyleDelete) return;
+    if (editingStyle != UITableViewCellEditingStyleDelete ||
+        [self tableView:tableView editingStyleForRowAtIndexPath:indexPath] != UITableViewCellEditingStyleDelete) return;
+    NSString *directory = self.javaRuntimes[self.sortedJavaVersions[indexPath.section]][indexPath.row];
 
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
     NSString *title = localize(@"preference.title.confirm", nil);
-    NSString *message = [NSString stringWithFormat:localize(@"preference.title.confirm.delete_runtime", nil), cell.textLabel.text];
+    NSString *message = [NSString stringWithFormat:localize(@"preference.title.confirm.delete_runtime", nil), directory.lastPathComponent];
     UIAlertController *confirmAlert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleActionSheet];
     confirmAlert.popoverPresentationController.sourceView = cell;
     confirmAlert.popoverPresentationController.sourceRect = cell.bounds;
     UIAlertAction *ok = [UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
         NSError *error;
-        NSString *directory = [NSString stringWithFormat:@"%s/java_runtimes/%@", getenv("POJAV_HOME"), cell.textLabel.text];
         [NSFileManager.defaultManager removeItemAtPath:directory error:&error];
         if(!error) {
             [self removeRuntimeAtIndexPath:indexPath];
@@ -367,15 +357,9 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
 
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath
 {
-    NSNumber *version = self.sortedJavaVersions[indexPath.section];
-    NSString *name = self.javaRuntimes[version][indexPath.row];
-    BOOL isInternal = [objc_getAssociatedObject(name, @"internalJRE") boolValue];
-    BOOL isInstalling = [objc_getAssociatedObject(name, @"installing") boolValue] && currentProgressView.fractionCompleted > 0.0f;
-    if (isInternal || isInstalling) {
-        return UITableViewCellEditingStyleNone;
-    } else {
-        return UITableViewCellEditingStyleDelete;
-    }
+    if (indexPath.section == 0 || [indexPath isEqual:self.installingIndexPath]) return UITableViewCellEditingStyleNone;
+    NSString *directory = self.javaRuntimes[self.sortedJavaVersions[indexPath.section]][indexPath.row];
+    return isBundledRuntime(directory) ? UITableViewCellEditingStyleNone : UITableViewCellEditingStyleDelete;
 }
 
 #pragma mark Version parser
@@ -399,7 +383,7 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
     return [self majorVersionForFullVersion:[self javaVersionForPath:path]];
 }
 
-- (void)addRuntimePath:(NSString *)path markInternal:(BOOL)markInternal {
+- (NSIndexPath *)addRuntimePath:(NSString *)path {
     NSNumber *majorVer = [self majorVersionForPath:path];
     if (!self.javaRuntimes[majorVer]) {
         self.javaRuntimes[majorVer] = [NSMutableArray new];
@@ -407,35 +391,36 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
         [self.sortedJavaVersions sortUsingSelector:@selector(compare:)];
     }
 
-    NSString *file = path.lastPathComponent;
-    objc_setAssociatedObject(file, @"internalJRE", @(markInternal), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!markInternal) {
-        NSString *installingDir = [path stringByAppendingPathComponent:@".installing"];
-        BOOL markInstalling = [NSFileManager.defaultManager fileExistsAtPath:installingDir isDirectory:nil];
-        objc_setAssociatedObject(file, @"installing", @(markInstalling), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    [self.javaRuntimes[majorVer] addObject:file];
+    NSMutableArray *paths = self.javaRuntimes[majorVer];
+    if (![paths containsObject:path]) [paths addObject:path];
+    return [NSIndexPath indexPathForRow:[paths indexOfObject:path] inSection:[self.sortedJavaVersions indexOfObject:majorVer]];
 }
 
 - (void)removeRuntimeAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
     NSNumber *version = self.sortedJavaVersions[indexPath.section];
-    NSString *name = self.javaRuntimes[version][indexPath.row];
-
-    [self.javaRuntimes[version] removeObject:name];
-    if (self.javaRuntimes[version].count == 0) {
+    NSMutableArray *paths = self.javaRuntimes[version];
+    NSString *removed = paths[indexPath.row];
+    [paths removeObjectAtIndex:indexPath.row];
+    if (paths.count == 0) {
         [self.javaRuntimes removeObjectForKey:version];
         [self.selectedRuntimes removeObjectForKey:version.stringValue];
         [self.sortedJavaVersions removeObject:version];
-    } else if (cell.accessoryType == UITableViewCellAccessoryCheckmark) {
-        self.selectedRuntimes[version.stringValue] = self.javaRuntimes[version][0];
+    } else if ([self.selectedRuntimes[version.stringValue] isEqualToString:preferenceForRuntime(removed)]) {
+        [self.selectedRuntimes removeObjectForKey:version.stringValue];
+        if (!getJavaHomeForVersion(version.stringValue, nil)) {
+            for (NSString *path in paths) {
+                NSString *selection = preferenceForRuntime(path);
+                if ([getJavaHomeForVersion(version.stringValue, selection) isEqualToString:path]) {
+                    self.selectedRuntimes[version.stringValue] = selection;
+                    break;
+                }
+            }
+        }
     }
-
     setPrefObject(@"java.java_homes", self.selectedRuntimes);
 }
 
-- (void)listJREInPath:(NSString *)path markInternal:(BOOL)markInternal {
+- (void)listJREInPath:(NSString *)path {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSArray *files = [fm contentsOfDirectoryAtPath:path error:nil];
     BOOL isDir;
@@ -443,7 +428,7 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
         NSString *rtPath = [path stringByAppendingPathComponent:file];
         [fm fileExistsAtPath:rtPath isDirectory:&isDir];
         if (isDir) {
-            [self addRuntimePath:rtPath markInternal:markInternal];
+            [self addRuntimePath:rtPath];
         }
     }
 }
@@ -490,13 +475,11 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self.currentInstance addRuntimePath:path markInternal:NO];
-        [self.currentInstance.tableView reloadData];
-    });
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self.currentInstance.tableView scrollToRowAtIndexPath:self.currentInstance.installingIndexPath
-            atScrollPosition:UITableViewScrollPositionBottom animated:YES];
+        LauncherPrefManageJREViewController *vc = self.currentInstance;
+        if (!vc) return;
+        vc.installingIndexPath = [vc addRuntimePath:path];
+        [vc.tableView reloadData];
+        [vc.tableView scrollToRowAtIndexPath:vc.installingIndexPath atScrollPosition:UITableViewScrollPositionBottom animated:YES];
     });
     return nil;
 }

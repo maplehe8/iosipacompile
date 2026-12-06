@@ -185,9 +185,8 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
     NSString *javaHome = getSelectedJavaHome(defaultJRETag, minVersion);
 
     if (javaHome == nil) {
-        UIKit_returnToSplitView();
         BOOL isExecuteJar = [defaultJRETag isEqualToString:@"execute_jar"];
-        showDialog(localize(@"Error", nil), [NSString stringWithFormat:localize(@"java.error.missing_runtime", nil),
+        UIKit_showLaunchError([NSString stringWithFormat:localize(@"java.error.missing_runtime", nil),
             isExecuteJar ? [launchTarget lastPathComponent] : PLProfiles.current.selectedProfile[@"lastVersionId"], minVersion]);
         return 1;
     } else if ([javaHome hasPrefix:@(getenv("POJAV_HOME"))]) {
@@ -213,11 +212,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
     }
     NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
     if (!validateVirtualMemorySpace(allocmem)) {
-        UIKit_returnToSplitView();
         if (getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit")) {
-            showDialog(localize(@"Error", nil), @"Insufficient contiguous virtual memory space. Lower memory allocation and try again.");
+            UIKit_showLaunchError(@"Insufficient contiguous virtual memory space. Lower memory allocation and try again.");
         } else {
-            showDialog(localize(@"Error", nil), @"Insufficient contiguous virtual memory space. Increased Memory Limit entitlement is missing, please add it via GetMoreRam app.");
+            UIKit_showLaunchError(@"Insufficient contiguous virtual memory space. Increased Memory Limit entitlement is missing, please add it via GetMoreRam app.");
         }
         return 1;
     }
@@ -279,9 +277,9 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
 
     if (!libjli) {
         const char *error = dlerror();
-        NSLog(@"[Init] JLI lib = NULL: %s", error);
-        UIKit_returnToSplitView();
-        showDialog(localize(@"Error", nil), @(error));
+        NSString *message = @(error ?: "Could not load libjli.dylib");
+        NSLog(@"[Init] JLI lib = NULL: %@", message);
+        UIKit_showLaunchError(message);
         return 1;
     }
 

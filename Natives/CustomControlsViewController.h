@@ -25,7 +25,7 @@ typedef void (^SetDefaultCtrlBlock)(NSString *);
 - (void)doAddButton:(ControlButton *)button atIndex:(NSNumber *)index;
 - (void)doRemoveButton:(ControlButton *)button;
 - (void)doMoveOrResizeButton:(ControlButton *)button from:(CGRect)from to:(CGRect)to;
-- (void)doUpdateButton:(ControlButton *)button from:(NSMutableDictionary *)from to:(NSMutableDictionary *)to;
+- (void)doUpdateButton:(ControlButton *)button from:(NSDictionary *)from to:(NSDictionary *)to;
 @end
 
 @interface CCMenuViewController : UIViewController

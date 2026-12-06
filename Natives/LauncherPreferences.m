@@ -1,6 +1,8 @@
 #import "config.h"
 #import "utils.h"
 #import "LauncherPreferences.h"
+#import "LauncherPrefManageJREViewController.h"
+#include <sys/stat.h>
 #import "PLPreferences.h"
 #import "UIKit+hook.h"
 #import <CoreFoundation/CoreFoundation.h>
@@ -98,45 +100,66 @@ UIEdgeInsets getDefaultSafeArea() {
 
 #pragma mark Java runtime
 
+static BOOL runtimeHasFile(NSString *home, NSString *relativePath) {
+    NSString *path = [home stringByAppendingPathComponent:relativePath];
+    struct stat info;
+    return stat(path.fileSystemRepresentation, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0;
+}
+
+static BOOL isUsableJavaHome(NSString *path, NSInteger major) {
+    if ([NSFileManager.defaultManager fileExistsAtPath:[path stringByAppendingPathComponent:@".installing"]]) return NO;
+    NSDictionary *release = [LauncherPrefManageJREViewController parseRuntimeInfo:path];
+    NSString *version = release[@"JAVA_VERSION"];
+    NSInteger actualMajor = [version hasPrefix:@"1.8.0"] ? 8 : version.integerValue;
+    if (major <= 0 || actualMajor != major || ![release[@"OS_ARCH"] isEqual:@"aarch64"] || ![release[@"OS_NAME"] isEqual:@"Darwin"]) {
+        return NO;
+    }
+    NSString *jli = major == 8 ? @"lib/jli/libjli.dylib" : @"lib/libjli.dylib";
+    return runtimeHasFile(path, jli) && runtimeHasFile(path, major == 8 ? @"lib/rt.jar" : @"lib/modules")
+        && (runtimeHasFile(path, @"lib/server/libjvm.dylib") || runtimeHasFile(path, @"lib/client/libjvm.dylib"));
+}
+
+NSString *getJavaHomeForVersion(NSString *version, NSString *selection) {
+    if (version.integerValue <= 0) return nil;
+    if ([selection isKindOfClass:NSString.class] && ![selection isEqualToString:@"internal"]) {
+        NSString *path = [NSString stringWithFormat:@"%s/java_runtimes/%@", getenv("POJAV_HOME"), selection];
+        if (isUsableJavaHome(path, version.integerValue)) return path;
+        NSLog(@"[JavaLauncher] Skipping incomplete or incompatible imported Java %@ runtime at %@", version, selection);
+    }
+    NSString *name = [NSString stringWithFormat:@"java_runtimes/java-%@-openjdk", version];
+    NSString *bundledPath = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:name];
+    return isUsableJavaHome(bundledPath, version.integerValue) ? bundledPath : nil;
+}
+
 NSString* getSelectedJavaHome(NSString* defaultJRETag, int minVersion) {
     NSDictionary *homes = getPrefObject(@"java.java_homes");
     NSString *preferred = homes[@"0"][defaultJRETag];
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *bundledRoot = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"java_runtimes"];
-    NSMutableDictionary<NSString *, NSString *> *candidates = [NSMutableDictionary new];
-    for (NSString *directory in [fm contentsOfDirectoryAtPath:bundledRoot error:nil]) {
+    NSMutableSet *versions = [NSMutableSet setWithArray:homes.allKeys ?: @[]];
+    for (NSString *directory in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bundledRoot error:nil]) {
         NSArray *parts = [directory componentsSeparatedByString:@"-"];
         if (parts.count == 3 && [parts[0] isEqualToString:@"java"] && [parts[2] isEqualToString:@"openjdk"]) {
-            candidates[parts[1]] = [bundledRoot stringByAppendingPathComponent:directory];
+            [versions addObject:parts[1]];
         }
     }
-    for (NSString *version in homes) {
-        NSString *directory = homes[version];
-        if (version.intValue <= 0 || ![directory isKindOfClass:NSString.class] || [directory isEqualToString:@"internal"]) {
+    NSInteger bestVersion = NSIntegerMax;
+    NSString *bestHome = nil;
+    for (NSString *version in versions) {
+        if (version.intValue < MAX(minVersion, 1)) {
             continue;
         }
-        NSString *path = [NSString stringWithFormat:@"%s/java_runtimes/%@", getenv("POJAV_HOME"), directory];
-        if ([fm fileExistsAtPath:[path stringByAppendingPathComponent:@"release"]] &&
-            ![fm fileExistsAtPath:[path stringByAppendingPathComponent:@".installing"]]) {
-            candidates[version] = path;
-        }
-    }
-
-    NSString *bestVersion = nil;
-    for (NSString *version in candidates) {
-        if (version.intValue < MAX(minVersion, 1) ||
-            ![fm fileExistsAtPath:[candidates[version] stringByAppendingPathComponent:@"release"]]) {
-            continue;
-        }
+        NSString *path = getJavaHomeForVersion(version, homes[version]);
+        if (!path) continue;
         if ([version isEqualToString:preferred]) {
-            return candidates[version];
+            return path;
         }
-        if (!bestVersion || version.intValue < bestVersion.intValue) {
-            bestVersion = version;
+        if (version.integerValue < bestVersion) {
+            bestVersion = version.integerValue;
+            bestHome = path;
         }
     }
-    if (bestVersion) {
-        return candidates[bestVersion];
+    if (bestHome) {
+        return bestHome;
     }
     NSLog(@"Error: requested Java >= %d was not installed!", minVersion);
     return nil;
