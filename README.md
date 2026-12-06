@@ -10,7 +10,7 @@ The sidebar and account presentation changes come from [vistaero’s upstream pu
 
 ## Introduction
 Amethyst is a Minecraft: Java Edition launcher for Android, iOS, and iPadOS, based off of zhuowei's [Boardwalk](https://github.com/zhuowei/Boardwalk) project.
-* Supports most versions of Minecraft: Java Edition, from the very first beta to the newest snapshots.
+* Minecraft version support depends on the Java runtime, LWJGL bindings and renderer. Minecraft 26.x and current snapshots are not verified on this fork.
 * Supports Forge, Fabric, OptiFine, and Quilt for you to customize the experience with supported mods.
 * Includes customizable on-screen controls, keyboard and mouse support, and game controller support.
 * Optimized for jailbroken and TrollStore devices to enable better capabilities.
