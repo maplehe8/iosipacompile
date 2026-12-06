@@ -970,10 +970,25 @@ public class GLFW
     public static long nglfwCreateContext(long share) {
         return invokePP(share, Functions.CreateContext);
     }
+    public static long nglfwCreateWindow(int width, int height, long title, long monitor, long share) {
+        return createWindow(memUTF8(title), share);
+    }
+
+    public static long glfwCreateWindow(int width, int height, ByteBuffer title, long monitor, long share) {
+        if (CHECKS) {
+            checkNT1(title);
+        }
+        return nglfwCreateWindow(width, height, memAddress(title), monitor, share);
+    }
+
     public static long glfwCreateWindow(int width, int height, CharSequence title, long monitor, long share) {
+        return createWindow(title, share);
+    }
+
+    private static long createWindow(CharSequence title, long share) {
         // Create an ACTUAL EGL context
         long ptr = nglfwCreateContext(share);
-        //nativeEglMakeCurrent(ptr);
+        if (ptr == 0) return 0;
         GLFWWindowProperties win = new GLFWWindowProperties();
         // win.width = width;
         // win.height = height;
@@ -1088,7 +1103,7 @@ public class GLFW
     public static void glfwPostEmptyEvent() {}
 
     public static int glfwGetInputMode(@NativeType("GLFWwindow *") long window, int mode) {
-        return internalGetWindow(window).inputModes.get(mode);
+        return internalGetWindow(window).inputModes.getOrDefault(mode, mode == GLFW_CURSOR ? GLFW_CURSOR_NORMAL : GLFW_FALSE);
     }
 
     public static void glfwSetInputMode(@NativeType("GLFWwindow *") long window, int mode, int value) {
