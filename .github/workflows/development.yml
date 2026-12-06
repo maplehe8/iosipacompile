@@ -80,6 +80,10 @@ jobs:
               app='Payload/AngelAuraAmethyst.app'
               grep -Fxq "$app/AngelAuraAmethyst" "$RUNNER_TEMP/package-files"
               grep -Fxq "$app/libs/launcher.jar" "$RUNNER_TEMP/package-files"
+              grep -Fxq "$app/Frameworks/libspirv-cross.dylib" "$RUNNER_TEMP/package-files"
+              unzip -p "$package" "$app/libs/lwjgl.jar" > "$RUNNER_TEMP/packaged-lwjgl.jar"
+              unzip -Z1 "$RUNNER_TEMP/packaged-lwjgl.jar" > "$RUNNER_TEMP/lwjgl-classes"
+              grep -Fxq 'org/lwjgl/util/spvc/Spvc.class' "$RUNNER_TEMP/lwjgl-classes"
               if [[ "$variant" == amethyst ]]; then
                 for version in 8 17 21 25; do
                   grep -Fxq "$app/java_runtimes/java-$version-openjdk/release" "$RUNNER_TEMP/package-files"
