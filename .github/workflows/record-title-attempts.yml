@@ -1,0 +1,80 @@
+name: Record Minecraft title screen attempts
+on:
+  push:
+    branches: [sim-title-screen-checks]
+    paths:
+      - .github/workflows/record-title-attempts.yml
+      - tools/launcher/replay-title.py
+      - tools/launcher/run-title-ui.py
+      - tools/launcher/TitleUITests.swift
+permissions:
+  actions: read
+  contents: read
+jobs:
+  simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {version: '26.2', model: 'iPhone 12 mini'}
+          - {version: '1.20.4', model: 'iPad Pro (12.9-inch) (6th generation)'}
+    name: Minecraft ${{ matrix.version }} on ${{ matrix.model }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/launcher
+          persist-credentials: false
+      - name: Wait for the released source to finish building
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..40}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/47701842686" --jq '.conclusion // .status')
+            case "$result" in
+              success) exit 0 ;;
+              queued|in_progress|pending|waiting) sleep 15 ;;
+              *) echo "Simulator build ended with $result"; exit 1 ;;
+            esac
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: title-check-simulator-package
+          run-id: 47701842686
+          github-token: ${{ github.token }}
+          path: package
+      - name: Launch the installed app and record the display
+        env:
+          MODEL: ${{ matrix.model }}
+          GAME: ${{ matrix.version }}
+        run: |
+          set -eu
+          unzip -q package/*.ipa -d "$RUNNER_TEMP/title-check"
+          python3 tools/launcher/replay-title.py --model "$MODEL" --version "$GAME" \
+            --app "$RUNNER_TEMP/title-check/Payload/AngelAuraAmethyst.app" --output evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-frames-${{ matrix.version }}
+          path: |
+            evidence/*.jpg
+            evidence/*.json
+            evidence/*.txt
+            evidence/*.ips
+            evidence/*.plist
+            evidence/ui/result.json
+            evidence/ui/*.png
+            evidence/ui/xcodebuild.log
+          retention-days: 14
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-recording-${{ matrix.version }}
+          path: evidence/launch.mp4
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: warn
