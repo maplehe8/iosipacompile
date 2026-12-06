@@ -24,7 +24,7 @@ vistaero · [Reviewed commit 8dd8cb2c](https://github.com/AngelAuraMC/Amethyst-i
 
 ### [#344 — Fix launcher sidebar toggle and account presentation](https://github.com/AngelAuraMC/Amethyst-iOS/pull/344)
 
-**Accept for integration.** The single commit removes a redundant sidebar toggle on column-style split views, measures the two-line account title and renders the skin head with a request identity check for recycled cells. The change merges cleanly into upstream main. The simulator driver parses locally. The contributor reports iPhone and iPad simulator coverage and a physical iPad run. Local UI execution requires the missing iOS simulator SDK.
+**Integrated.** The single commit removes a redundant sidebar toggle on column-style split views, measures the two-line account title and renders the skin head with a request identity check for recycled cells. The change merges cleanly into upstream main. The contributor reports iPhone and iPad simulator coverage and a physical iPad run. The personal repository also passed the sidebar, account and skin tests on a hosted iPad simulator. [Simulator check](https://github.com/maplehe8/iosipacompile/actions/runs/47622241057/job/145995789633)
 
 vistaero · [Reviewed commit 6b68baec](https://github.com/AngelAuraMC/Amethyst-iOS/commit/6b68baecf402984b6cb914cc6a346c87f935d1d3)
 
@@ -60,7 +60,7 @@ thenullastris · [Reviewed commit faa625b5](https://github.com/AngelAuraMC/Ameth
 
 ### [#223 — Revise AltStore/SideStore availability details](https://github.com/AngelAuraMC/Amethyst-iOS/pull/223)
 
-**Revise the documentation.** The upstream installation guide provides an Amethyst AltSource for SideStore. The PR claims both apps list trusted sources for both nightly and release builds, without identifying those listings or separating the build channels. Link readers to the maintained installation guide for upstream builds and distinguish the fork’s own artifacts. [Upstream installation guide](https://wiki.angelauramc.dev/wiki/getting_started/INSTALL#ios).
+**Documentation corrected.** The personal README now points to the upstream installation guide. The upstream installation guide provides an Amethyst AltSource for SideStore. The PR claims both apps list trusted sources for both nightly and release builds, without identifying those listings or separating the build channels. Link readers to the maintained installation guide for upstream builds and distinguish the fork’s own artifacts. [Upstream installation guide](https://wiki.angelauramc.dev/wiki/getting_started/INSTALL#ios).
 
 Battleboy96 · [Reviewed commit 7933f5f0](https://github.com/AngelAuraMC/Amethyst-iOS/commit/7933f5f09ae21c4321863d2507b83959dd058e88)
 
