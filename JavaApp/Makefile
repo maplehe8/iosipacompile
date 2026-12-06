@@ -40,6 +40,8 @@ $(CLASSES): $(OUTPUTDIR)/%.class: $(SOURCEDIR)/%.java
 $(OUTPUTDIR)/launcher.jar: $(CLASSES) check_empty_classes
 	@set -e
 	@echo "Creating $@"
+	@# Remove classes left by incremental builds of the old bundled narrator.
+	@rm -rf $(basename $@)/com/mojang/text2speech
 	@$(BOOTJDK)/jar -cf $@ -C $(basename $@) .
 
 $(OUTPUTDIR)/lwjgl.jar: $(CLASSES) check_empty_classes
