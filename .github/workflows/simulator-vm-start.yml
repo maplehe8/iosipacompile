@@ -1,0 +1,139 @@
+name: Exercise simulator VM initialization
+on:
+  push:
+    branches: [verify-java-vm]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {model: 'iPad Pro (12.9-inch) (6th generation)', java: '17', heap: '3325', game: '1.20.4'}
+          - {model: 'iPhone 12 mini', java: '25', heap: '925', game: '26.2'}
+    env:
+      DEVICE_MODEL: ${{ matrix.model }}
+      JVM_MAJOR: ${{ matrix.java }}
+      HEAP_MB: ${{ matrix.heap }}
+      GAME_VERSION: ${{ matrix.game }}
+    runs-on: macos-26
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulator-package
+          run-id: 47674227311
+          github-token: ${{ github.token }}
+          path: sim-build
+      - name: Start the packaged JVM and load the requested game entry class
+        shell: bash
+        run: |
+          set -eu
+          mkdir evidence
+          xcodebuild -version
+          uname -m
+          xcrun simctl list runtimes -j > evidence/runtimes.json
+          xcrun simctl list devicetypes -j > evidence/models.json
+          cat > /tmp/select-ipad.py <<'PY'
+          import json, subprocess, os
+          types=json.load(open('evidence/models.json'))['devicetypes']
+          model=next(t for t in types if t['name']==os.environ['DEVICE_MODEL'])
+          runtimes=[r for r in json.load(open('evidence/runtimes.json'))['runtimes'] if r.get('isAvailable') and '.iOS-' in r['identifier']]
+          def rank(r):
+              major,minor,*_=map(int,(r['version']+'.0').split('.'))
+              return (abs(major-26),abs(minor-5))
+          for runtime in sorted(runtimes,key=rank):
+              cmd=['xcrun','simctl','create','Amethyst Java VM startup',model['identifier'],runtime['identifier']]
+              run=subprocess.run(cmd,text=True,capture_output=True)
+              if run.returncode==0:
+                  open('evidence/config.txt','w').write(str((model['name'],runtime['version'],runtime.get('buildversion'))))
+                  print(run.stdout.strip()); break
+          else: raise RuntimeError('No compatible installed runtime for the reported iPhone model')
+          PY
+          device=$(python3 /tmp/select-ipad.py)
+          cat evidence/config.txt
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          cat > /tmp/java-start.c <<'C'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include "jni.h"
+          int main(int argc,char **argv) {
+              if (argc!=4) return 2;
+              char path[4096],home[4096],classpath[4096];
+              snprintf(path,sizeof(path),"%s/lib/server/libjvm.dylib",argv[1]);
+              snprintf(home,sizeof(home),"-Djava.home=%s",argv[1]);
+              snprintf(classpath,sizeof(classpath),"-Djava.class.path=%s",argv[3]);
+              setenv("JAVA_HOME",argv[1],1);
+              void *handle=dlopen(path,RTLD_NOW|RTLD_GLOBAL);
+              if(!handle){fprintf(stderr,"JVM loader: %s\n",dlerror());return 3;}
+              typedef jint (*Create)(JavaVM **,JNIEnv **,void *);
+              Create create=(Create)dlsym(handle,"JNI_CreateJavaVM");
+              if(!create){fprintf(stderr,"JNI symbol: %s\n",dlerror());return 4;}
+              JavaVMOption options[]={{"-Xms128M",NULL},{argv[2],NULL},{home,NULL},{classpath,NULL},{"-XX:ErrorFile=/tmp/amethyst-simulator-hs-err.log",NULL}};
+              JavaVMInitArgs config={JNI_VERSION_1_8,5,options,JNI_FALSE};
+              JavaVM *vm=NULL; JNIEnv *env=NULL;
+              puts("Entering JNI_CreateJavaVM"); fflush(stdout);
+              jint rc=create(&vm,&env,&config);
+              printf("JNI_CreateJavaVM returned %d\n",rc); fflush(stdout);
+              if(rc!=JNI_OK)return 5;
+              jclass entry=(*env)->FindClass(env,"StartupCheck");
+              if(entry){jmethodID main=(*env)->GetStaticMethodID(env,entry,"main","([Ljava/lang/String;)V");if(main)(*env)->CallStaticVoidMethod(env,entry,main,NULL);}
+              if((*env)->ExceptionCheck(env)){(*env)->ExceptionDescribe(env);return 6;}
+              return 0;
+          }
+          C
+          xcrun --sdk iphonesimulator clang -I Natives -target arm64-apple-ios14.0-simulator /tmp/java-start.c -o /tmp/amethyst-java-start
+          cat > /tmp/StartupCheck.java <<'JAVA'
+          public class StartupCheck {
+              public static void main(String[] args) throws Exception {
+                  System.out.println("Reached Java main on " + System.getProperty("java.runtime.version"));
+                  Class<?> game = Class.forName("net.minecraft.client.main.Main", false, StartupCheck.class.getClassLoader());
+                  System.out.println("Loaded Minecraft entry class: " + game.getName());
+              }
+          }
+          JAVA
+          javac --release 17 -d /tmp /tmp/StartupCheck.java
+          python3 - <<'PY'
+          import hashlib,json,urllib.request,os
+          def get(url): return urllib.request.urlopen(url,timeout=60).read()
+          versions=json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions']
+          v=next(i for i in versions if i['id']==os.environ['GAME_VERSION']); data=get(v['url']); assert hashlib.sha1(data).hexdigest()==v['sha1']; c=json.loads(data)['downloads']['client']; b=get(c['url']); assert hashlib.sha1(b).hexdigest()==c['sha1']; open('/tmp/amethyst-vm-client.jar','wb').write(b)
+          PY
+          for tag in simulator; do
+            mkdir "$tag"
+            if test "$tag" = simulator; then
+              test -d sim-build || continue
+              unzip -q sim-build/*.ipa -d "$tag"
+            else
+              curl -fLsS --retry 3 "https://github.com/maplehe8/iosipacompile/releases/download/$tag/org.angelauramc.amethyst-1.0-ios.ipa" -o "$tag/app.ipa"
+              shasum -a 256 "$tag/app.ipa"
+              unzip -q "$tag/app.ipa" -d "$tag"
+            fi
+            app="$PWD/$tag/Payload/AngelAuraAmethyst.app"
+            jre="$app/java_runtimes/java-$JVM_MAJOR-openjdk"
+            cp "$jre/release" "evidence/$tag-jre.txt"
+            xcrun vtool -show-build "$jre/lib/libjli.dylib" > "evidence/$tag-platform.txt"
+            python3 - "$device" "$jre" "$tag" <<'PY'
+          import subprocess,sys,os
+          dev,jre,tag=sys.argv[1:]; path=f'evidence/{tag}-java-start.txt'
+          with open(path,'w') as out:
+              try:
+                  command=['xcrun','simctl','spawn',dev,'/tmp/amethyst-java-start',jre,'-Xmx'+os.environ['HEAP_MB']+'M','/tmp:/tmp/amethyst-vm-client.jar']
+                  result=subprocess.run(command,stdout=out,stderr=subprocess.STDOUT,timeout=60); print('Simulator process exit',result.returncode,file=out)
+              except subprocess.TimeoutExpired: print('Java startup exceeded 60 seconds',file=out)
+          PY
+            cat "evidence/$tag-java-start.txt"
+            if test -f /tmp/amethyst-simulator-hs-err.log; then grep -E "SIG[A-Z]+|Problematic frame|^# [vCVJ] |VM state|JRE version|Java VM:" /tmp/amethyst-simulator-hs-err.log | head -25 > evidence/crash-summary.txt; cat evidence/crash-summary.txt; fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-startup-java-${{ matrix.java }}
+          path: evidence
+          retention-days: 14
