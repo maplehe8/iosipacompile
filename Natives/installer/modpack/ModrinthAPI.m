@@ -89,7 +89,6 @@
         return;
     }
 
-    downloader.progress.totalUnitCount = [indexDict[@"files"] count];
     for (NSDictionary *indexFile in indexDict[@"files"]) {
 /*
         if ([indexFile[@"downloads"] count] > 1) {
@@ -101,13 +100,10 @@
         NSString *sha = indexFile[@"hashes"][@"sha1"];
         NSString *path = [destPath stringByAppendingPathComponent:indexFile[@"path"]];
         NSUInteger size = [indexFile[@"fileSize"] unsignedLongLongValue];
-        NSURLSessionDownloadTask *task = [downloader createDownloadTask:url size:size sha:sha altName:nil toPath:path];
+        NSURLSessionDownloadTask *task = [downloader createDownloadTask:url size:size sha:sha altName:indexFile[@"path"] toPath:path];
         if (task) {
-            [downloader.fileList addObject:indexFile[@"path"]];
             [task resume];
-        } else if (!downloader.progress.cancelled) {
-            downloader.progress.completedUnitCount++;
-        } else {
+        } else if (downloader.progress.cancelled) {
             return; // cancelled
         }
     }
@@ -147,6 +143,8 @@
             base64EncodedStringWithOptions:0]]
     }.mutableCopy;
     PLProfiles.current.selectedProfileName = indexDict[@"name"];
+    // Complete the extra unit held while the package and its dependencies were being prepared.
+    downloader.progress.completedUnitCount += 1;
 }
 
 @end
