@@ -2,6 +2,8 @@ name: Development build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_call:
@@ -12,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: amethyst-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -96,3 +102,16 @@ jobs:
             artifacts/*.tipa
             artifacts/java_runtimes.zip
             artifacts/AngelAuraAmethyst.dSYM/**
+
+  launcher-ui:
+    name: Test launcher on iPad Simulator
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.1.1'
+      - name: Exercise the sidebar and account switcher
+        run: python3 tools/launcher/test-ui.py --output "$RUNNER_TEMP/launcher-test"
