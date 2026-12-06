@@ -71,8 +71,8 @@ def main():
         try:
             device = sim("create", "Amethyst Launcher tests", device_type, runtime)
             sim("boot", device)
-            sim("bootstatus", device, "-b", timeout=180)
-            sim("install", device, str(app))
+            sim("bootstatus", device, "-b", timeout=300)
+            sim("install", device, str(app), timeout=240)
             sim("launch", device, BUNDLE, "-AppleLanguages", "(es)", "-AppleLocale", "es_ES")
             container = Path(sim("get_app_container", device, BUNDLE, "data"))
             report = container / "Documents/ui-test.json"
