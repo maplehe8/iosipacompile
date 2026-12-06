@@ -1,0 +1,39 @@
+name: Build Amethyst for the title screen checks
+on:
+  push:
+    branches: [sim-title-screen-checks]
+    paths: [.github/workflows/build-title-simulator.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9df345ef9d70d21801c834f2681291b48e6690ef
+          submodules: recursive
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.1.1'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '8'
+      - name: Build the release source using its simulator target
+        run: |
+          set -eu
+          brew install make ldid
+          BOOTJDK="$JAVA_HOME/bin" PLATFORM=7 gmake -j"$(sysctl -n hw.ncpu)" package > "$RUNNER_TEMP/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/build.log"; exit 1; }
+          cd artifacts
+          unzip -tq org.angelauramc.amethyst-1.0-iossimulator.ipa
+          shasum -a 256 org.angelauramc.amethyst-1.0-iossimulator.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: title-check-simulator-package
+          path: artifacts/org.angelauramc.amethyst-1.0-iossimulator.ipa
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
