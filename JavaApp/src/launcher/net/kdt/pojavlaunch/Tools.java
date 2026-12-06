@@ -95,7 +95,10 @@ public final class Tools {
         varArgMap.put("assets_root", Tools.ASSETS_PATH);
         varArgMap.put("assets_index_name", versionInfo.assets);
         varArgMap.put("clientid", profile.clientToken);
-        varArgMap.put("game_assets", Tools.ASSETS_PATH);
+        File virtualAssets = versionInfo.assetIndex == null || versionInfo.assetIndex.id == null ? null
+            : new File(new File(Tools.ASSETS_PATH, "virtual"), versionInfo.assetIndex.id);
+        varArgMap.put("game_assets", virtualAssets != null && virtualAssets.isDirectory()
+            ? virtualAssets.getAbsolutePath() : Tools.ASSETS_PATH);
         varArgMap.put("game_directory", gameDir.getAbsolutePath());
         varArgMap.put("user_properties", "{}");
         varArgMap.put("user_type", "mojang");
