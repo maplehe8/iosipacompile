@@ -83,12 +83,17 @@
     }
 
     NSData *indexData = [archive extractDataFromFile:@"modrinth.index.json" error:&error];
-    NSDictionary* indexDict = [NSJSONSerialization JSONObjectWithData:indexData options:kNilOptions error:&error];
+    NSDictionary* indexDict = indexData ? [NSJSONSerialization JSONObjectWithData:indexData options:kNilOptions error:&error] : nil;
     if (error) {
         [downloader finishDownloadWithErrorString:[NSString stringWithFormat:@"Failed to parse modrinth.index.json: %@", error.localizedDescription]];
         return;
     }
 
+    NSDictionary<NSString *, NSString *> *depInfo = [ModpackUtils infoForDependencies:indexDict[@"dependencies"]];
+    if (![depInfo[@"id"] length] || ![indexDict[@"name"] length]) {
+        [downloader finishDownloadWithErrorString:@"Missing modpack name or unsupported dependencies in modrinth.index.json."];
+        return;
+    }
     for (NSDictionary *indexFile in indexDict[@"files"]) {
 /*
         if ([indexFile[@"downloads"] count] > 1) {
@@ -124,7 +129,6 @@
     [NSFileManager.defaultManager removeItemAtPath:packagePath error:nil];
 
     // Download dependency client json (if available)
-    NSDictionary<NSString *, NSString *> *depInfo = [ModpackUtils infoForDependencies:indexDict[@"dependencies"]];
     if (depInfo[@"json"]) {
         NSString *jsonPath = [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), depInfo[@"id"]];
         NSURLSessionDownloadTask *task = [downloader createDownloadTask:depInfo[@"json"] size:0 sha:nil altName:nil toPath:jsonPath];

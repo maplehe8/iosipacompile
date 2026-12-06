@@ -43,6 +43,9 @@
         info[@"id"] = [NSString stringWithFormat:@"quilt-loader-%@-%@", dependency[@"quilt-loader"], minecraftVersion];
         info[@"json"] = [NSString stringWithFormat:FabricUtils.endpoints[@"Quilt"][@"json"], minecraftVersion, dependency[@"quilt-loader"]];
     }
+    if (!info[@"id"] && dependency.count == 1 && minecraftVersion.length) {
+        info[@"id"] = minecraftVersion;
+    }
     return info;
 }
 
