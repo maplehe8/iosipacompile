@@ -93,6 +93,24 @@ jobs:
               fi
             done
           done
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+          from zipfile import ZipFile
+
+          app = 'Payload/AngelAuraAmethyst.app/'
+          for package in sorted(Path('.').glob('*.ipa')) + sorted(Path('.').glob('*.tipa')):
+              with ZipFile(package) as archive:
+                  names = set(archive.namelist())
+                  seal = plistlib.loads(archive.read(app + '_CodeSignature/CodeResources'))
+                  resources = set(seal['files2']).union(seal.get('files', {}))
+                  missing = sorted(path for path in resources if app + path not in names and app + path + '/' not in names)
+                  if missing:
+                      raise SystemExit(f'{package}: {len(missing)} sealed resources missing, including {missing[0]}')
+                  bundled_java = any(path.startswith('java_runtimes/') for path in resources)
+                  if 'libs/launcher.jar' not in resources or bundled_java != ('.slimmed-' not in package.name):
+                      raise SystemExit(f'{package}: sealed launcher and Java resources do not match the variant')
+          PY
           unzip -tq java_runtimes.zip
           test -s AngelAuraAmethyst.dSYM/Contents/Resources/DWARF/AngelAuraAmethyst
 
