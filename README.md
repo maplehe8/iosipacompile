@@ -6,7 +6,7 @@
 
 This is maplehe8’s personal build of [AngelAuraMC/Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS), which descends from [PojavLauncher for iOS](https://github.com/PojavLauncherTeam/PojavLauncher_iOS). AngelAuraMC, PojavLauncher and their contributors created the launcher. This repository distributes local maintenance changes under the [upstream license](LICENSE).
 
-The sidebar and account presentation changes come from [vistaero’s upstream pull request](https://github.com/AngelAuraMC/Amethyst-iOS/pull/344). Eva Isabella Luna updated the runtime distribution, khanhduytran0 updated Caciocavallo and the account toolbar, and Battleboy96 identified the outdated installation instructions in [upstream PR 223](https://github.com/AngelAuraMC/Amethyst-iOS/pull/223). See the [pull request review](docs/pull-request-review.md) for the remaining proposals.
+The sidebar and account presentation changes come from [vistaero’s upstream pull request](https://github.com/AngelAuraMC/Amethyst-iOS/pull/344). Eva Isabella Luna updated the runtime distribution, khanhduytran0 updated Caciocavallo and the account toolbar, and Battleboy96 identified the outdated installation instructions in [upstream PR 223](https://github.com/AngelAuraMC/Amethyst-iOS/pull/223). The legacy asset fix adapts [weecritikal’s PR 305](https://github.com/AngelAuraMC/Amethyst-iOS/pull/305), and the GLFW input defaults follow [alexytomi’s PR 185](https://github.com/AngelAuraMC/Amethyst-iOS/pull/185). See the [pull request review](docs/pull-request-review.md) for the remaining proposals and the [issue inventory](docs/issue-triage.md) for verification status.
 
 ## Introduction
 Amethyst is a Minecraft: Java Edition launcher for Android, iOS, and iPadOS, based off of zhuowei's [Boardwalk](https://github.com/zhuowei/Boardwalk) project.
@@ -52,7 +52,7 @@ If you cannot, [AltStore](https://altstore.io) and [SideStore](https://sidestore
 
 ### Installing Amethyst
 #### This personal build
-Open a successful [Development build](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml) and download the `amethyst-ios-artifacts` archive. Extract it before choosing a package. The regular `.ipa` includes Java runtimes. The slimmed package uses separately installed runtimes. Use the `.tipa` variant for TrollStore.
+Download the [latest successful main-branch build](https://nightly.link/maplehe8/iosipacompile/workflows/development.yml/main/amethyst-ios-artifacts.zip) without signing in. To download a specific revision, open its successful [Development build](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml) and choose `amethyst-ios-artifacts`. Extract it before choosing a package. The regular `.ipa` includes Java runtimes. The slimmed package uses separately installed runtimes. Use the `.tipa` variant for TrollStore.
 
 #### Official upstream builds
 AngelAuraMC maintains the [iOS installation guide and SideStore source](https://wiki.angelauramc.dev/wiki/getting_started/INSTALL#ios). Official upstream releases are available on the [AngelAuraMC releases page](https://github.com/AngelAuraMC/Amethyst-iOS/releases).
