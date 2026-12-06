@@ -18,6 +18,7 @@
 
 - (void)restoreHighlightedSelection;
 - (void)selectAccount:(UIButton *)sender;
+- (void)selectAccountFrom:(id)sender completion:(void (^)(void))completion;
 - (void)updateAccountInfo;
 - (void)layoutAccountButton;
 - (UIBarButtonItem *)drawAccountButton;

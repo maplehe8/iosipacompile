@@ -19,22 +19,20 @@
     ]];
     inheritsFrom[@"arguments"] = json[@"arguments"];
 
-    for (NSMutableDictionary *lib in json[@"libraries"]) {
-        NSString *libName = [lib[@"name"] substringToIndex:[lib[@"name"] rangeOfString:@":" options:NSBackwardsSearch].location];
-        int i;
-        for (i = 0; i < [inheritsFrom[@"libraries"] count]; i++) {
-            NSMutableDictionary *libAdded = inheritsFrom[@"libraries"][i];
-            NSString *libAddedName = [libAdded[@"name"] substringToIndex:[libAdded[@"name"] rangeOfString:@":" options:NSBackwardsSearch].location];
-
-            if ([libAdded[@"name"] hasPrefix:libName]) {
-                inheritsFrom[@"libraries"][i] = lib;
-                i = -1;
-                break;
-            }
-        }
-
-        if (i != -1) {
+    if (!inheritsFrom[@"libraries"]) inheritsFrom[@"libraries"] = [NSMutableArray new];
+    for (NSDictionary *lib in json[@"libraries"]) {
+        NSArray *parts = [lib[@"name"] componentsSeparatedByString:@":"];
+        if (parts.count < 3) continue;
+        // Match group, artifact and optional classifier. Only the version can differ.
+        NSUInteger index = [inheritsFrom[@"libraries"] indexOfObjectPassingTest:^BOOL(NSDictionary *existing, NSUInteger idx, BOOL *stop) {
+            NSArray *other = [existing[@"name"] componentsSeparatedByString:@":"];
+            return other.count == parts.count && [parts[0] isEqual:other[0]] && [parts[1] isEqual:other[1]]
+                && (parts.count == 3 || [parts[3] isEqual:other[3]]);
+        }];
+        if (index == NSNotFound) {
             [inheritsFrom[@"libraries"] addObject:lib];
+        } else {
+            inheritsFrom[@"libraries"][index] = lib;
         }
     }
 
@@ -78,13 +76,17 @@
             [library[@"name"] hasPrefix:@"org.lwjgl"]
         );
 
-        NSString *versionStr = [library[@"name"] componentsSeparatedByString:@":"][2];
+        NSArray *parts = [library[@"name"] componentsSeparatedByString:@":"];
+        if (parts.count < 3) continue;
+        NSString *versionStr = parts[2];
         NSArray<NSString *> *version = [versionStr componentsSeparatedByString:@"."];
         if ([library[@"name"] hasPrefix:@"net.java.dev.jna:jna:"]) {
             // Special handling for LabyMod 1.8.9 and Forge 1.12.2(?)
             // we have libjnidispatch 5.13.0 in Frameworks directory
             uint32_t bundledVer = 5 << 16 | 13 << 8 | 0;
-            uint32_t requiredVer = (char)version[0].intValue << 16 | (char)version[1].intValue << 8 | (char)version[2].intValue;
+            NSUInteger minor = version.count > 1 ? version[1].integerValue : 0;
+            NSUInteger patch = version.count > 2 ? version[2].integerValue : 0;
+            NSUInteger requiredVer = (version[0].integerValue << 16) | (minor << 8) | patch;
             if (requiredVer > bundledVer) {
                 NSLog(@"[MCDL] Warning: JNA version required by %@ is %@ > 5.13.0, skipping JNA replacement.", json[@"id"], versionStr);
                 continue;
@@ -155,46 +157,25 @@
         return nil;
     }
 
-    if ([version isKindOfClass:NSString.class]){
-        // Find in inheritsFrom
-        NSDictionary *versionDict = parseJSONFromFile([NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), version]);
-        NSAssert(versionDict != nil, @"version should not be null");
-        if (versionDict[@"inheritsFrom"] == nil) {
-            // How then?
-            return nil; 
-        }
-        NSObject *inheritsFrom = [self findVersion:versionDict[@"inheritsFrom"] inList:remoteVersionList];
-        if (type == TYPE_RELEASE) {
-            return inheritsFrom;
-        } else if (type == TYPE_SNAPSHOT) {
-            return [self findNearestVersion:inheritsFrom expectedType:type];
-        }
+    if ([version isKindOfClass:NSString.class] || [[version valueForKey:@"type"] isEqual:@"custom"]) {
+        NSString *versionId = [version isKindOfClass:NSString.class] ? (id)version : [version valueForKey:@"id"];
+        NSDictionary *local = parseJSONFromFile([NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), versionId]);
+        version = [self findVersion:local[@"inheritsFrom"] ?: versionId inList:remoteVersionList];
     }
 
-    NSString *versionType = [version valueForKey:@"type"];
-    int index = [remoteVersionList indexOfObject:(NSDictionary *)version];
-    if ([versionType isEqualToString:@"release"] && type == TYPE_SNAPSHOT) {
-        // Returns the (possible) latest snapshot for the version
-        NSDictionary *result = remoteVersionList[index + 1];
-        // Sometimes, a release is followed with another release (1.16->1.16.1), go lower in this case
-        if ([result[@"type"] isEqualToString:@"release"]) {
-            return [self findNearestVersion:result expectedType:type];
-        }
-        return result;
-    } else if ([versionType isEqualToString:@"snapshot"] && type == TYPE_RELEASE) {
-        while (remoteVersionList.count > abs(index)) {
-            // In case the snapshot has yet attached to a release, perform a reverse find
-            NSDictionary *result = remoteVersionList[abs(index)];
-            // Returns the corresponding release for the snapshot, or latest release if none found
-            if ([result[@"type"] isEqualToString:@"release"]) {
-                return result;
-            }
-            // Continue to decrement, later abs() it
-            index--;
+    NSUInteger index = version ? [remoteVersionList indexOfObject:version] : NSNotFound;
+    if (index == NSNotFound) return nil;
+    NSString *target = type == TYPE_RELEASE ? @"release" : @"snapshot";
+    if ([[version valueForKey:@"type"] isEqual:target]) return version;
+
+    if (type == TYPE_RELEASE) {
+        for (NSInteger i = (NSInteger)index - 1; i >= 0; i--) {
+            if ([remoteVersionList[i][@"type"] isEqual:target]) return remoteVersionList[i];
         }
     }
-
-    // No idea on handling everything else
+    for (NSUInteger i = index + 1; i < remoteVersionList.count; i++) {
+        if ([remoteVersionList[i][@"type"] isEqual:target]) return remoteVersionList[i];
+    }
     return nil;
 }
 

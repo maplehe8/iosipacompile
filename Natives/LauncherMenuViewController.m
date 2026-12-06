@@ -273,6 +273,10 @@
 }
 
 - (void)selectAccount:(UIButton *)sender {
+    [self selectAccountFrom:sender completion:nil];
+}
+
+- (void)selectAccountFrom:(id)sender completion:(void (^)(void))completion {
     AccountListViewController *vc = [[AccountListViewController alloc] init];
     vc.whenDelete = ^void(NSString* name) {
         if ([name isEqualToString:getPrefObject(@"internal.selected_account")]) {
@@ -284,17 +288,19 @@
     vc.whenItemSelected = ^void() {
         setPrefObject(@"internal.selected_account", BaseAuthenticator.current.authData[@"username"]);
         [self updateAccountInfo];
-        if (sender != self.accountButton) {
-            // Called from the play button, so call back to continue
-            [sender sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
-        }
+        if (completion) completion();
     };
     vc.modalPresentationStyle = UIModalPresentationPopover;
     vc.preferredContentSize = CGSizeMake(350, 250);
 
     UIPopoverPresentationController *popoverController = vc.popoverPresentationController;
-    popoverController.sourceView = sender;
-    popoverController.sourceRect = sender.bounds;
+    if ([sender isKindOfClass:UIBarButtonItem.class]) {
+        popoverController.barButtonItem = sender;
+    } else {
+        UIView *anchor = sender;
+        popoverController.sourceView = anchor;
+        popoverController.sourceRect = anchor.bounds;
+    }
     popoverController.permittedArrowDirections = UIPopoverArrowDirectionAny;
     popoverController.delegate = vc;
     [self presentViewController:vc animated:YES completion:nil];

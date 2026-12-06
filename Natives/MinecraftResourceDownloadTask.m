@@ -42,7 +42,12 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
     }
 
     NSString *name = altName ?: path.lastPathComponent;
-    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+    NSURL *source = [url isKindOfClass:NSString.class] ? [NSURL URLWithString:url] : nil;
+    if (!source.host.length || (![source.scheme.lowercaseString isEqualToString:@"https"] && ![source.scheme.lowercaseString isEqualToString:@"http"])) {
+        [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Missing or invalid download URL for %@.", name]];
+        return nil;
+    }
+    NSURLRequest *request = [NSURLRequest requestWithURL:source];
     __block NSProgress *progress;
     NSURLSessionDownloadTask *task = [self.manager downloadTaskWithRequest:request progress:nil
     destination:^NSURL * _Nonnull(NSURL * _Nonnull targetPath, NSURLResponse * _Nonnull response) {
@@ -60,6 +65,8 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
         } else {
             progress.totalUnitCount = progress.completedUnitCount;
             if (success) success();
+            // NSURLSession can report all bytes received before the file is moved and verified.
+            self.progress.completedUnitCount += 1;
         }
     }];
 
@@ -91,63 +98,96 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
     @synchronized (self.downloadRows) {
         [self.downloadRows addObject:progress];
     }
-    self.progress.totalUnitCount += fileSize;
+    self.progress.totalUnitCount += fileSize + 1;
     [self.progress addChild:progress withPendingUnitCount:fileSize];
     self.textProgress.totalUnitCount = self.progress.totalUnitCount;
+}
+
+- (void)fetchManifestVersion:(NSString *)versionId success:(void (^)(NSDictionary *))success {
+    AFHTTPSessionManager *manager = AFHTTPSessionManager.manager;
+    [manager GET:@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" parameters:nil headers:nil progress:nil success:^(NSURLSessionDataTask *task, NSDictionary *manifest) {
+        NSString *resolved = versionId;
+        if ([versionId isEqualToString:@"latest-release"] || [versionId isEqualToString:@"latest-snapshot"]) {
+            resolved = manifest[@"latest"][[versionId substringFromIndex:@"latest-".length]];
+        }
+        NSDictionary *entry = (id)[MinecraftResourceUtils findVersion:resolved inList:manifest[@"versions"]];
+        if ([entry[@"url"] length]) {
+            success(entry);
+        } else {
+            [self finishDownloadWithErrorString:[NSString stringWithFormat:@"No download is listed for Minecraft %@.", versionId]];
+        }
+    } failure:^(NSURLSessionDataTask *task, NSError *error) {
+        [self finishDownloadWithError:error file:@"version_manifest_v2.json"];
+    }];
 }
 
 - (void)downloadVersionMetadata:(NSDictionary *)version success:(void (^)())success {
     // Download base json
     NSString *versionStr = version[@"id"];
     if ([versionStr isEqualToString:@"latest-release"]) {
-        versionStr = getPrefObject(@"internal.latest_version.release");
+        versionStr = getPrefObject(@"internal.latest_version.release") ?: versionStr;
     } else if ([versionStr isEqualToString:@"latest-snapshot"]) {
-        versionStr = getPrefObject(@"internal.latest_version.snapshot");
+        versionStr = getPrefObject(@"internal.latest_version.snapshot") ?: versionStr;
     }
 
-    NSString *path = [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), versionStr];
-    // Find it again to resolve latest-*
-    version = (id)[MinecraftResourceUtils findVersion:versionStr inList:remoteVersionList];
-
-    void(^completionBlock)(void) = ^{
-        self.metadata = parseJSONFromFile(path);
+    if ([versionStr isEqualToString:@"latest-release"] || [versionStr isEqualToString:@"latest-snapshot"]) {
+        [self fetchManifestVersion:versionStr success:^(NSDictionary *entry) {
+            [self downloadVersionMetadata:entry success:success];
+        }];
+        return;
+    }
+    NSString *profilePath = [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), versionStr];
+    NSString *path = profilePath;
+    void (^completionBlock)(void) = ^{
+        self.metadata = parseJSONFromFile(profilePath);
         if (self.metadata[@"NSErrorObject"]) {
             [self finishDownloadWithErrorString:[self.metadata[@"NSErrorObject"] localizedDescription]];
             return;
         }
         if (self.metadata[@"inheritsFrom"]) {
-            NSMutableDictionary *inheritsFromDict = parseJSONFromFile([NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), self.metadata[@"inheritsFrom"]]);
-            if (inheritsFromDict) {
-                [MinecraftResourceUtils processVersion:self.metadata inheritsFrom:inheritsFromDict];
-                self.metadata = inheritsFromDict;
+            NSMutableDictionary *parent = parseJSONFromFile([NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), self.metadata[@"inheritsFrom"]]);
+            if (parent[@"NSErrorObject"]) {
+                [self finishDownloadWithErrorString:[parent[@"NSErrorObject"] localizedDescription]];
+                return;
             }
+            [MinecraftResourceUtils processVersion:self.metadata inheritsFrom:parent];
+            self.metadata = parent;
         }
         [MinecraftResourceUtils tweakVersionJson:self.metadata];
         success();
     };
 
-    if (!version) {
-        // This is likely local version, check if json exists and has inheritsFrom
-        NSMutableDictionary *json = parseJSONFromFile(path);
-        if (json[@"NSErrorObject"]) {
-            [self finishDownloadWithErrorString:[json[@"NSErrorObject"] localizedDescription]];
+    NSDictionary *remote = version[@"url"] ? version : (id)[MinecraftResourceUtils findVersion:versionStr inList:remoteVersionList];
+    if (!remote && [NSFileManager.defaultManager fileExistsAtPath:path]) {
+        NSDictionary *local = parseJSONFromFile(path);
+        if (!local[@"inheritsFrom"]) {
+            completionBlock();
             return;
-        } else if (json[@"inheritsFrom"]) {
-            version = (id)[MinecraftResourceUtils findVersion:json[@"inheritsFrom"] inList:remoteVersionList];
-            path = [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), json[@"inheritsFrom"]];
-        } else {
+        }
+        // Keep the child path for completionBlock. Only fetch the missing parent.
+        versionStr = local[@"inheritsFrom"];
+        path = [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("POJAV_GAME_DIR"), versionStr];
+        remote = (id)[MinecraftResourceUtils findVersion:versionStr inList:remoteVersionList];
+        if (!remote && [NSFileManager.defaultManager fileExistsAtPath:path]) {
             completionBlock();
             return;
         }
     }
 
-    versionStr = version[@"id"];
-    NSString *url = version[@"url"];
-    NSString *sha = url.stringByDeletingLastPathComponent.lastPathComponent;
-    NSUInteger size = [version[@"size"] unsignedLongLongValue];
+    void (^downloadMetadata)(NSDictionary *) = ^(NSDictionary *entry) {
+        NSString *url = entry[@"url"];
+        NSString *sha = entry[@"sha1"] ?: url.stringByDeletingLastPathComponent.lastPathComponent;
+        NSURLSessionDownloadTask *task = [self createDownloadTask:url size:[entry[@"size"] unsignedLongLongValue] sha:sha altName:nil toPath:path success:completionBlock];
+        [task resume];
+    };
+    if (remote[@"url"]) {
+        downloadMetadata(remote);
+        return;
+    }
 
-    NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:sha altName:nil toPath:path success:completionBlock];
-    [task resume];
+    // The launcher can be used offline or after its initial manifest request failed.
+    // Resolve this version on demand before asking NSURLSession to download its metadata.
+    [self fetchManifestVersion:versionStr success:downloadMetadata];
 }
 
 #pragma mark - Minecraft installation
@@ -175,25 +215,28 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
     for (NSDictionary *library in self.metadata[@"libraries"]) {
         NSString *name = library[@"name"];
 
-        NSMutableDictionary *artifact = library[@"downloads"][@"artifact"];
-        if (artifact == nil && [name containsString:@":"]) {
-            NSLog(@"[MCDL] Unknown artifact object for %@, attempting to generate one", name);
-            artifact = [[NSMutableDictionary alloc] init];
-            NSString *prefix = library[@"url"] == nil ? @"https://libraries.minecraft.net/" : [library[@"url"] stringByReplacingOccurrencesOfString:@"http://" withString:@"https://"];
-            NSArray *libParts = [name componentsSeparatedByString:@":"];
-            artifact[@"path"] = [NSString stringWithFormat:@"%1$@/%2$@/%3$@/%2$@-%3$@.jar", [libParts[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"], libParts[1], libParts[2]];
-            artifact[@"url"] = [NSString stringWithFormat:@"%@%@", prefix, artifact[@"path"]];
-            artifact[@"sha1"] = library[@"checksums"][0];
+        if ([library[@"skip"] boolValue]) continue;
+        NSDictionary *artifact = library[@"downloads"][@"artifact"];
+        if (!artifact) {
+            NSArray *parts = [name componentsSeparatedByString:@":"];
+            if (parts.count < 3) {
+                [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Missing library coordinates for %@.", name]];
+                return nil;
+            }
+            NSString *prefix = [library[@"url"] stringByReplacingOccurrencesOfString:@"http://" withString:@"https://"] ?: @"https://libraries.minecraft.net/";
+            NSString *relativePath = [NSString stringWithFormat:@"%1$@/%2$@/%3$@/%2$@-%3$@.jar", [parts[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"], parts[1], parts[2]];
+            NSString *separator = [prefix hasSuffix:@"/"] ? @"" : @"/";
+            artifact = @{
+                @"path": relativePath,
+                @"url": [NSString stringWithFormat:@"%@%@%@", prefix, separator, relativePath],
+                @"sha1": library[@"sha1"] ?: [library[@"checksums"] firstObject] ?: @"",
+                @"size": library[@"size"] ?: @0
+            };
         }
-
         NSString *path = [NSString stringWithFormat:@"%s/libraries/%@", getenv("POJAV_GAME_DIR"), artifact[@"path"]];
         NSString *sha = artifact[@"sha1"];
         NSUInteger size = [artifact[@"size"] unsignedLongLongValue];
         NSString *url = artifact[@"url"];
-        if ([library[@"skip"] boolValue]) {
-            NSLog(@"[MDCL] Skipped library %@", name);
-            continue;
-        }
 
         NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:sha altName:name toPath:path success:nil];
         if (task) {
@@ -212,7 +255,7 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
         return @[];
     }
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *assetsRoot = [NSString stringWithFormat:@"%s/assets", getenv("GAME_DIR")];
+    NSString *assetsRoot = [NSString stringWithFormat:@"%s/assets", getenv("POJAV_GAME_DIR")];
     NSString *virtualRoot;
     if ([assets[@"virtual"] boolValue]) {
         NSString *indexID = self.metadata[@"assetIndex"][@"id"];

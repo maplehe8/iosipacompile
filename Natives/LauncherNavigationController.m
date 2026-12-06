@@ -280,7 +280,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
     UIApplication.sharedApplication.idleTimerDisabled = !enabled;
 }
 
-- (void)launchMinecraft:(UIButton *)sender {
+- (void)launchMinecraft:(id)sender {
     if (!self.versionTextField.hasText) {
         [self.versionTextField becomeFirstResponder];
         return;
@@ -288,9 +288,9 @@ static void *ProgressObserverContext = &ProgressObserverContext;
 
     if (BaseAuthenticator.current == nil) {
         // Present the account selector if none selected
-        UIViewController *view = [(UINavigationController *)self.splitViewController.viewControllers[0]
-        viewControllers][0];
-        [view performSelector:@selector(selectAccount:) withObject:sender];
+        [sidebarViewController selectAccountFrom:sender completion:^{
+            [self launchMinecraft:sender];
+        }];
         return;
     }
 
@@ -366,9 +366,6 @@ static void *ProgressObserverContext = &ProgressObserverContext;
         }
         [self presentViewController:self.progressVC animated:YES completion:nil];
     } else {
-        if (usesBarButtonItem) {
-            sender = ((UIBarButtonItem *)sender).buttonGlassView;
-        }
         [self launchMinecraft:sender];
     }
 }

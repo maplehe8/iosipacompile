@@ -106,9 +106,7 @@
         undo.actionName = localize(@"Edit", nil);
     }
 
-    for (NSString *key in to) {
-        button.properties[key] = to[key];
-    }
+    [button.properties setDictionary:to];
 
     @try {
         [button update];

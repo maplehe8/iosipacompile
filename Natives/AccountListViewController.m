@@ -196,8 +196,7 @@
             [self presentViewController:controller animated:YES completion:nil];
         } else {
             id callback = ^(id status, BOOL success) {
-                self.whenItemSelected();
-                [self dismissViewControllerAnimated:YES completion:nil];
+                if (success) [self dismissViewControllerAnimated:YES completion:self.whenItemSelected];
             };
             [[[LocalAuthenticator alloc] initWithInput:usernameField.text] loginWithCallback:callback];
         }
@@ -283,9 +282,8 @@
     } else if (status) {
         cell.detailTextLabel.text = status;
     } else {
-        self.whenItemSelected();
         [self removeActivityIndicatorFrom:cell];
-        [self dismissViewControllerAnimated:YES completion:nil];
+        [self dismissViewControllerAnimated:YES completion:self.whenItemSelected];
     }
 }
 
