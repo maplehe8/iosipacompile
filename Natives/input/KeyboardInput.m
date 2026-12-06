@@ -2,6 +2,7 @@
 #import "../utils.h"
 
 #include "../glfw_keycodes.h"
+#include <string.h>
 
 @implementation KeyboardInput
 
@@ -86,6 +87,19 @@ int keycodeTable[UIKeyboardHIDUsageKeyboardRightGUI+1];
     for (int i = UIKeyboardHIDUsageKeyboardF1; i <= UIKeyboardHIDUsageKeyboardF12; i++) {
         keycodeTable[i] = i - UIKeyboardHIDUsageKeyboardF1 + GLFW_KEY_F1;
     }
+}
+
++ (NSString *)textForKeycode:(int)keycode shift:(BOOL)shift capsLock:(BOOL)capsLock {
+    if (keycode >= GLFW_KEY_A && keycode <= GLFW_KEY_Z) {
+        char letter = (shift != capsLock ? 'A' : 'a') + keycode - GLFW_KEY_A;
+        return [NSString stringWithFormat:@"%c", letter];
+    }
+    // GLFW printable key codes use the US keyboard layout.
+    const char *plain = "1234567890-=[]\\;',./` ";
+    const char *shifted = "!@#$%^&*()_+{}|:\"<>?~ ";
+    if (keycode <= 0 || keycode > 127) return nil;
+    const char *match = strchr(plain, keycode);
+    return match ? [NSString stringWithFormat:@"%c", shift ? shifted[match - plain] : *match] : nil;
 }
 
 + (BOOL)sendKeyEvent:(UIKey *)key down:(BOOL)isDown {
