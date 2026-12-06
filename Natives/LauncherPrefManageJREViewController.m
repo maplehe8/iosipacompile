@@ -381,26 +381,19 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
 #pragma mark Version parser
 
 - (NSString *)javaVersionForPath:(NSString *)path {
-    path = [path stringByAppendingPathComponent:@"release"];
-    NSError *error;
-    NSString *content = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&error];
-    if (error) {
-        return [NSString stringWithFormat:@"Error: %@", error.localizedDescription];
+    NSDictionary *info = [LauncherPrefManageJREViewController parseRuntimeInfo:path];
+    if (info[@"Error"]) {
+        return [NSString stringWithFormat:@"Error: %@", info[@"Error"]];
     }
-
-    content = [content componentsSeparatedByString:@"JAVA_VERSION=\""][1];
-    content = [content componentsSeparatedByString:@"\""][0];
-    return content;
+    return info[@"JAVA_VERSION"];
 }
 
 - (NSNumber *)majorVersionForFullVersion:(NSString *)version {
     if ([version hasPrefix:@"1.8.0"]) {
         return @8;
-    } else if ([version hasPrefix:@"Error: "]){
-        return @(INVALID_JRE);
-    } else {
-        return @([version componentsSeparatedByString:@"."][0].intValue);
     }
+    int major = version.intValue;
+    return major > 0 ? @(major) : @(INVALID_JRE);
 }
 - (NSNumber *)majorVersionForPath:(NSString *)path {
     return [self majorVersionForFullVersion:[self javaVersionForPath:path]];
@@ -468,10 +461,19 @@ styleForMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
 
     NSMutableDictionary *dict = [NSMutableDictionary new];
     for (NSString *line in [content componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-        if (line.length > 0) {
-            NSArray *keyValue = [[line substringToIndex:line.length-1] componentsSeparatedByString:@"=\""];
-            dict[keyValue[0]] = keyValue[1];
+        NSRange separator = [line rangeOfString:@"="];
+        if (separator.location == NSNotFound || separator.location == 0) {
+            continue;
         }
+        NSString *key = [line substringToIndex:separator.location];
+        NSString *value = [line substringFromIndex:NSMaxRange(separator)];
+        if (value.length >= 2 && [value hasPrefix:@"\""] && [value hasSuffix:@"\""]) {
+            value = [value substringWithRange:NSMakeRange(1, value.length - 2)];
+        }
+        dict[key] = value;
+    }
+    if (![dict[@"JAVA_VERSION"] length]) {
+        return @{@"Error": @"Missing JAVA_VERSION in runtime release file"};
     }
     return dict;
 }

@@ -899,7 +899,8 @@ CGFloat currentY;
 
 #pragma mark - Control editor
 - (void)actionEditCancel {
-    self.targetButton.properties = self.oldProperties;
+    // The layout owns this dictionary and serializes it when the user saves.
+    [self.targetButton.properties setDictionary:self.oldProperties];
     [self.targetButton update];
     [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -913,12 +914,6 @@ CGFloat currentY;
     self.targetButton.properties[@"isSwipeable"] = @(self.switchSwipeable.isOn);
 
     NSMutableDictionary *newProperties = self.targetButton.properties.mutableCopy;
-
-    for (NSString *key in self.oldProperties) {
-        if ([self.oldProperties[key] isEqual:newProperties[key]]) {
-            [newProperties removeObjectForKey:key];
-        }
-    }
 
     [(CustomControlsViewController *)self.presentingViewController
         doUpdateButton:self.targetButton from:self.oldProperties to:newProperties];
@@ -972,9 +967,11 @@ CGFloat currentY;
         self.keyCodeMap[[pickerView selectedRowInComponent:3]]
     ];
 
+    NSMutableArray *bindings = [NSMutableArray arrayWithCapacity:4];
     for (int i = 0; i < 4; i++) {
-        self.targetButton.properties[@"keycodes"][i] = self.keyValueMap[[self.pickerMapping selectedRowInComponent:i]];
+        [bindings addObject:self.keyValueMap[[self.pickerMapping selectedRowInComponent:i]]];
     }
+    self.targetButton.properties[@"keycodes"] = bindings;
 }
 
 - (NSInteger)numberOfComponentsInPickerView:(UIPickerView *)thePickerView {

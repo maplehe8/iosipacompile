@@ -38,6 +38,8 @@ static GameSurfaceView* pojavWindow;
 @property(nonatomic) NSDictionary* metadata;
 
 @property(nonatomic) TrackedTextField *inputTextField;
+@property(nonatomic) NSCountedSet<NSNumber *> *pressedControlKeys;
+@property(nonatomic) BOOL controlCapsLock;
 @property(nonatomic) NSMutableArray* swipeableButtons;
 @property(nonatomic) ControlButton* swipingButton;
 @property(nonatomic) UITouch *primaryTouch, *hotbarTouch;
@@ -191,16 +193,17 @@ static GameSurfaceView* pojavWindow;
     self.inputTextField.font = [UIFont fontWithName:@"Menlo-Regular" size:20];
     self.inputTextField.clearsOnBeginEditing = YES;
     self.inputTextField.textAlignment = NSTextAlignmentCenter;
-    self.inputTextField.sendChar = ^(jchar keychar){
+    self.inputTextField.sendChar = ^(jint keychar){
         CallbackBridge_nativeSendChar(keychar);
     };
-    self.inputTextField.sendCharMods = ^(jchar keychar, int mods){
+    self.inputTextField.sendCharMods = ^(jint keychar, int mods){
         CallbackBridge_nativeSendCharMods(keychar, mods);
     };
     self.inputTextField.sendKey = ^(int key, int scancode, int action, int mods) {
         CallbackBridge_nativeSendKey(key, scancode, action, mods);
     };
 
+    self.pressedControlKeys = [NSCountedSet new];
     self.swipeableButtons = [[NSMutableArray alloc] init];
 
     [KeyboardInput initKeycodeTable];
@@ -393,17 +396,13 @@ static GameSurfaceView* pojavWindow;
 - (void)updateControlHiddenState:(BOOL)hide {
     for (UIView *view in self.ctrlView.subviews) {
         ControlButton *button = (ControlButton *)view;
-        if (!button.canBeHidden) continue;
-        BOOL hidden = hide || !(
-            (isGrabbing && [button.properties[@"displayInGame"] boolValue]) ||
-            (!isGrabbing && [button.properties[@"displayInMenu"] boolValue]));
-        if (!hidden && ![button isKindOfClass:ControlSubButton.class]) {
-            button.hidden = hidden;
-            if ([button isKindOfClass:ControlDrawer.class]) {
-                [(ControlDrawer *)button restoreButtonVisibility];
-            }
-        } else if (hidden) {
-            button.hidden = hidden;
+        // The drawer owns the visibility of its children, even after a grab change.
+        if ([button isKindOfClass:ControlSubButton.class]) continue;
+        if (button.canBeHidden) {
+            button.hidden = hide || !(isGrabbing ? button.displayInGame : button.displayInMenu);
+        }
+        if ([button isKindOfClass:ControlDrawer.class]) {
+            [(ControlDrawer *)button restoreButtonVisibility];
         }
     }
 }
@@ -422,7 +421,7 @@ static GameSurfaceView* pojavWindow;
     [self setNeedsUpdateOfPrefersPointerLocked];
 
     // Update buttons visibility
-    [self updateControlHiddenState:NO];
+    [self updateControlHiddenState:self.toggleHidden];
 }
 
 - (void)launchMinecraft {
@@ -827,8 +826,23 @@ static GameSurfaceView* pojavWindow;
 
 - (void)executebtn:(ControlButton *)sender withAction:(int)action {
     int held = action == ACTION_DOWN;
-    for (int i = 0; i < 4; i++) {
-        int keycode = ((NSNumber *)sender.properties[@"keycodes"][i]).intValue;
+    NSArray<NSNumber *> *keycodes = sender.properties[@"keycodes"];
+    for (NSNumber *code in keycodes) {
+        if (held) {
+            if (code.intValue == GLFW_KEY_CAPS_LOCK && ![self.pressedControlKeys containsObject:code]) {
+                self.controlCapsLock = !self.controlCapsLock;
+            }
+            [self.pressedControlKeys addObject:code];
+        } else {
+            [self.pressedControlKeys removeObject:code];
+        }
+    }
+    BOOL shift = [self.pressedControlKeys containsObject:@(GLFW_KEY_LEFT_SHIFT)] || [self.pressedControlKeys containsObject:@(GLFW_KEY_RIGHT_SHIFT)];
+    BOOL shortcut = [self.pressedControlKeys containsObject:@(GLFW_KEY_LEFT_CONTROL)] || [self.pressedControlKeys containsObject:@(GLFW_KEY_RIGHT_CONTROL)]
+        || [self.pressedControlKeys containsObject:@(GLFW_KEY_LEFT_SUPER)] || [self.pressedControlKeys containsObject:@(GLFW_KEY_RIGHT_SUPER)]
+        || [self.pressedControlKeys containsObject:@(GLFW_KEY_LEFT_ALT)] || [self.pressedControlKeys containsObject:@(GLFW_KEY_RIGHT_ALT)];
+    for (NSNumber *code in keycodes) {
+        int keycode = code.intValue;
         if (keycode < 0) {
             switch (keycode) {
                 case SPECIALBTN_KEYBOARD:
@@ -896,6 +910,10 @@ static GameSurfaceView* pojavWindow;
             // if (keycode == 0) { keycode = -1; }
             // at the moment, send unknown keycode does nothing, may even cause performance issue, so ignore it
             CallbackBridge_nativeSendKey(keycode, 0, held, 0);
+            if (held && self.inputTextField.isFirstResponder && !isGrabbing && !shortcut) {
+                NSString *text = [KeyboardInput textForKeycode:keycode shift:shift capsLock:self.controlCapsLock];
+                if (text) [self.inputTextField insertText:text];
+            }
         }
     }
 }

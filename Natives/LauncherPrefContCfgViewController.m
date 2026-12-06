@@ -20,7 +20,7 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 @interface LauncherPrefContCfgViewController ()<UITextFieldDelegate, UIPopoverPresentationControllerDelegate, UIPickerViewDataSource, UIPickerViewDelegate>
 @property(nonatomic) NSString *currentFileName;
 @property(nonatomic) NSMutableDictionary *currentMappings;
-@property(nonatomic) NSDictionary *keycodePlist;
+@property(nonatomic) NSArray *gameMappings, *menuMappings;
 @property(nonatomic) UIPickerView *editPickMapping;
 @property(nonatomic) UITextField *activeTextField;
 @property(nonatomic) NSArray<NSString*>* prefSections;
@@ -36,8 +36,6 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 {
     [super viewDidLoad];
     [self setTitle:localize(@"preference.title.default_gamepad_ctrl", nil)];
-    
-    self.keycodePlist = [NSDictionary dictionaryWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"glfw_keycodes" ofType:@"plist"]];
     
     self.keyCodeMap = [[NSMutableArray alloc] init];
     self.keyValueMap = [[NSMutableArray alloc] init];
@@ -63,12 +61,12 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 - (void)loadGamepadConfigurationFile {
     NSString *gamepadPath = [NSString stringWithFormat:@"%s/controlmap/gamepads/%@", getenv("POJAV_HOME"), getPrefObject(@"control.default_gamepad_ctrl")];
     self.currentMappings = parseJSONFromFile(gamepadPath);
-    self.currentFileName = [getPrefObject(@"control.default_ctrl") stringByDeletingPathExtension];
+    self.currentFileName = [getPrefObject(@"control.default_gamepad_ctrl") stringByDeletingPathExtension];
     NSPredicate *filterPredicate = [NSPredicate predicateWithBlock:^BOOL(id obj, NSDictionary *dict) {
         return ![obj[@"name"] hasPrefix:@"mouse_"];
     }];
-    [self.currentMappings[@"mGameMappingList"] filterUsingPredicate:filterPredicate];
-    [self.currentMappings[@"mMenuMappingList"] filterUsingPredicate:filterPredicate];
+    self.gameMappings = [self.currentMappings[@"mGameMappingList"] filteredArrayUsingPredicate:filterPredicate];
+    self.menuMappings = [self.currentMappings[@"mMenuMappingList"] filteredArrayUsingPredicate:filterPredicate];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -84,8 +82,8 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 - (NSArray *)prefContentForIndex:(NSInteger)index {
     switch (index) {
         case 0: return nil; // one single cell is defined in cellForRowAtIndexPath
-        case 1: return self.currentMappings[@"mGameMappingList"];
-        case 2: return self.currentMappings[@"mMenuMappingList"];
+        case 1: return self.gameMappings;
+        case 2: return self.menuMappings;
         case 3: return self.prefControllerTypes;
         default: return nil;
     } 
@@ -116,7 +114,7 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.detailTextLabel.text = getPrefObject(@"control.default_gamepad_ctrl");
     } else if(indexPath.section == 1 || indexPath.section == 2) {
-        NSNumber *keycode = (NSNumber *)item[@"keycode"];
+        NSNumber *keycode = item[@"keycode"] ?: @0;
         cell.textLabel.text = localize(([NSString stringWithFormat:@"controller_configurator.%@.title.%@", getPrefObject(@"control.controller_type"), item[@"name"]]), nil);
         PickTextField *view = (id)cell.accessoryView;
         if (view == nil) {
@@ -135,9 +133,9 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
             [view setupDoneButtonWithTarget:self action:@selector(closeTextField:)];
             cell.accessoryView = view;
         }
-        view.text = self.keyCodeMap[[self.keyValueMap indexOfObject:keycode]];
-        objc_setAssociatedObject(view, @"gamepad_button", item[@"name"], OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(view, @"item", item, OBJC_ASSOCIATION_ASSIGN);
+        NSUInteger row = [self.keyValueMap indexOfObject:keycode];
+        view.text = row == NSNotFound ? [keycode description] : self.keyCodeMap[row];
+        objc_setAssociatedObject(view, @"item", item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if(indexPath.section == 3) {
         cell.textLabel.text = localize([NSString stringWithFormat:@"controller_configurator.title.type.%@", item[@"name"]], nil);
         if ([getPrefObject(@"control.controller_type") isEqualToString:item[@"name"]]) {
@@ -191,7 +189,9 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 }
 
 - (void)pickerView:(UIPickerView *)pickerView didSelectRow:(NSInteger)row inComponent:(NSInteger)component {
-    self.activeTextField.text = [self.keyCodeMap objectAtIndex:row];
+    NSMutableDictionary *item = objc_getAssociatedObject(self.activeTextField, @"item");
+    item[@"keycode"] = self.keyValueMap[row];
+    self.activeTextField.text = self.keyCodeMap[row];
 }
 
 - (NSInteger)numberOfComponentsInPickerView:(UIPickerView *)thePickerView {
@@ -209,17 +209,12 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 - (void)textFieldDidBeginEditing:(UITextField *)textField
 {
     self.activeTextField = textField;
-    [self.editPickMapping selectRow:[self.keyCodeMap indexOfObject:textField.text] inComponent:0 animated:NO];
+    NSUInteger row = [self.keyCodeMap indexOfObject:textField.text];
+    if (row == NSNotFound) row = [self.keyValueMap indexOfObject:@0];
+    [self.editPickMapping selectRow:row inComponent:0 animated:NO];
 }
 - (void)textFieldDidEndEditing:(UITextField *)textField
 {
-    UITableViewCell *cell = (UITableViewCell *)textField.superview;
-    NSMutableDictionary *item = objc_getAssociatedObject(cell.accessoryView, @"item");
-    if(![textField.text hasPrefix:@"SPECIALBTN"]) {
-        item[@"keycode"] = self.keycodePlist[[@"GLFW_KEY_" stringByAppendingString:textField.text]];
-    } else {
-        item[@"keycode"] = self.keycodePlist[textField.text];
-    }
     self.activeTextField = nil;
 }
 
@@ -250,9 +245,9 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
 
 - (void)actionMenuLoad {
     [self actionOpenFilePicker:^void(NSString* name) {
-        NSString *currentFile = [NSString stringWithFormat:@"%@.json", getPrefObject(@"control.default_gamepad_ctrl")];
-        if(![currentFile isEqualToString:name]) {
-            setPrefObject(@"control.default_gamepad_ctrl", [NSString stringWithFormat:@"%@.json", name]);
+        NSString *filename = [name stringByAppendingPathExtension:@"json"];
+        if (![filename isEqualToString:getPrefObject(@"control.default_gamepad_ctrl")]) {
+            setPrefObject(@"control.default_gamepad_ctrl", filename);
             [self loadGamepadConfigurationFile];
             [self.tableView reloadData];
         }
@@ -284,11 +279,13 @@ typedef void(^CreateView)(UITableViewCell *, NSString *, NSDictionary *);
             return;
         }
 
+        self.currentFileName = field.text;
+        setPrefObject(@"control.default_gamepad_ctrl", [field.text stringByAppendingPathExtension:@"json"]);
         if (exit) {
             [self dismissModalViewController];
+        } else {
+            [self.tableView reloadData];
         }
-
-        setPrefObject(@"control.default_gamepad_ctrl", [NSString stringWithFormat:@"%@.json", field.text]);
     }]];
     if (exit) {
         [controller addAction:[UIAlertAction actionWithTitle:localize(@"custom_controls.control_menu.discard_changes", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {

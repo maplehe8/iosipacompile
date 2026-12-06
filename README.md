@@ -1,13 +1,16 @@
 # Angel Aura Amethyst (iOS)
-[![Development build](https://github.com/AngelAuraMC/Amethyst-iOS/actions/workflows/development.yml/badge.svg?branch=main)](https://github.com/AngelAuraMC/Amethyst-iOS/actions/workflows/development.yml)
+[![Development build](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml/badge.svg?branch=main)](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml)
 [![Crowdin](https://badges.crowdin.net/angelauramc/localized.svg)](https://crowdin.com/project/angelauramc)
 [![Discord](https://img.shields.io/discord/724163890803638273.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/5ptqkyZxEy)
 
 
+This is maplehe8’s personal build of [AngelAuraMC/Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS), which descends from [PojavLauncher for iOS](https://github.com/PojavLauncherTeam/PojavLauncher_iOS). AngelAuraMC, PojavLauncher and their contributors created the launcher. This repository distributes local maintenance changes under the [upstream license](LICENSE).
+
+The sidebar and account presentation changes come from [vistaero’s upstream pull request](https://github.com/AngelAuraMC/Amethyst-iOS/pull/344). Eva Isabella Luna updated the runtime distribution, khanhduytran0 updated Caciocavallo and the account toolbar, and Battleboy96 identified the outdated installation instructions in [upstream PR 223](https://github.com/AngelAuraMC/Amethyst-iOS/pull/223). The legacy asset fix adapts [weecritikal’s PR 305](https://github.com/AngelAuraMC/Amethyst-iOS/pull/305), and the GLFW input defaults follow [alexytomi’s PR 185](https://github.com/AngelAuraMC/Amethyst-iOS/pull/185). The monitor and platform queries credit alexytomi and kutta’s work in [PR 186](https://github.com/AngelAuraMC/Amethyst-iOS/pull/186) and [PR 293](https://github.com/AngelAuraMC/Amethyst-iOS/pull/293). See the [pull request review](docs/pull-request-review.md) for the remaining proposals and the [issue inventory](docs/issue-triage.md) for verification status.
 
 ## Introduction
 Amethyst is a Minecraft: Java Edition launcher for Android, iOS, and iPadOS, based off of zhuowei's [Boardwalk](https://github.com/zhuowei/Boardwalk) project.
-* Supports most versions of Minecraft: Java Edition, from the very first beta to the newest snapshots.
+* Minecraft version support depends on the Java runtime, LWJGL bindings and renderer. Minecraft 26.x and current snapshots are not verified on this fork.
 * Supports Forge, Fabric, OptiFine, and Quilt for you to customize the experience with supported mods.
 * Includes customizable on-screen controls, keyboard and mouse support, and game controller support.
 * Optimized for jailbroken and TrollStore devices to enable better capabilities.
@@ -48,20 +51,11 @@ If you cannot, [AltStore](https://altstore.io) and [SideStore](https://sidestore
 - Jailbreaks also benefit from permenant signing, autoJIT, and increased memory limits. However, we do not recommend them on devices intended for regular use.
 
 ### Installing Amethyst
-#### Release build (TrollStore)
-1. Download an IPA of Amethyst in [Releases](https://github.com/AngelAuraMC/Amethyst-iOS/releases).
-2. Open the package in TrollStore using the share menu.
+#### This personal build
+Download the [latest successful main-branch build](https://nightly.link/maplehe8/iosipacompile/workflows/development.yml/main/amethyst-ios-artifacts.zip) without signing in. To download a specific revision, open its successful [Development build](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml) and choose `amethyst-ios-artifacts`. Extract it before choosing a package. The regular `.ipa` includes Java runtimes. The slimmed package uses separately installed runtimes. Use the `.tipa` variant for TrollStore.
 
-#### Release build (AltStore/SideStore trusted source)
-These builds will be available soon, stay tuned.
-
-#### Nightly builds
-*These builds can contain game-breaking bugs. Use with caution.*
-1. Download an IPA build of Amethyst in the [Actions tab](https://github.com/AngelAuraMC/Amethyst-iOS/actions).
-2. Open the downloaded IPA in your sideloading app to install.
-
-#### Nightly builds (AltStore/SideStore trusted sources)
-These builds will be available soon, stay tuned.
+#### Official upstream builds
+AngelAuraMC maintains the [iOS installation guide and SideStore source](https://wiki.angelauramc.dev/wiki/getting_started/INSTALL#ios). Official upstream releases are available on the [AngelAuraMC releases page](https://github.com/AngelAuraMC/Amethyst-iOS/releases).
 
 ### Enabling JIT
 Amethyst makes use of **just-in-time compilation**, or JIT, to provide usable speeds for the end user. JIT is not supported on iOS without the application being debugged, so workarounds are required to enable it. You can use this chart to determine the best solution for you and your setup.
@@ -96,6 +90,7 @@ Amethyst is amazing, and surprisingly stable, and it wouldn't be this way withou
 - [openal-soft](https://github.com/kcat/openal-soft): [LGPLv2 License](https://github.com/kcat/openal-soft/blob/master/COPYING).
 - [Azul Zulu JDK](https://www.azul.com/downloads/?package=jdk): [GNU GPLv2 License](https://openjdk.java.net/legal/gplv2+ce.html).
 - [LWJGL3](https://github.com/PojavLauncherTeam/lwjgl3): [BSD-3 License](https://github.com/LWJGL/lwjgl3/blob/master/LICENSE.md).
+- The SPIRV-Cross Java bindings come from [LWJGL 3.3.3](https://repo.maven.apache.org/maven2/org/lwjgl/lwjgl-spvc/3.3.3/). The app builds the native C API from the Khronos source pinned by MobileGlues. [Khronos SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross/tree/a0fba56c34a6700f1724bf9b751da5b488a3775c)
 - [LWJGLX](https://github.com/PojavLauncherTeam/lwjglx) (LWJGL2 API compatibility layer for LWJGL3): unknown license.
 - [DBNumberedSlider](https://github.com/khanhduytran0/DBNumberedSlider): [Apache 2.0 License](https://github.com/immago/DBNumberedSlider/blob/master/LICENSE)
 - [fishhook](https://github.com/khanhduytran0/fishhook): [BSD-3 License](https://github.com/facebook/fishhook/blob/main/LICENSE).

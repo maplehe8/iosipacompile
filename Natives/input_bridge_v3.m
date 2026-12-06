@@ -434,7 +434,7 @@ void CallbackBridge_nativeSetInputReady(BOOL inputReady) {
     }
 }
 
-BOOL CallbackBridge_nativeSendChar(jchar codepoint /* jint codepoint */) {
+BOOL CallbackBridge_nativeSendChar(jint codepoint) {
     if (GLFW_invoke_Char && isInputReady) {
         if (isUseStackQueueCall) {
             sendData(EVENT_TYPE_CHAR, codepoint, 0, 0, 0);
@@ -447,7 +447,7 @@ BOOL CallbackBridge_nativeSendChar(jchar codepoint /* jint codepoint */) {
     return NO;
 }
 
-BOOL CallbackBridge_nativeSendCharMods(jchar codepoint, int mods) {
+BOOL CallbackBridge_nativeSendCharMods(jint codepoint, int mods) {
     if (GLFW_invoke_CharMods && isInputReady) {
         if (isUseStackQueueCall) {
             sendData(EVENT_TYPE_CHAR_MODS, (unsigned int) codepoint, mods, 0, 0);

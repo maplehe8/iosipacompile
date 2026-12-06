@@ -17,9 +17,6 @@ PLATFORM    ?= 2
 # Release vs Debug
 RELEASE ?= 0
 
-# Check if running on github runner
-RUNNER ?= 0
-
 # Check if slimmed should be built
 SLIMMED ?= 0
 
@@ -108,6 +105,7 @@ POJAV_BUNDLE_DIR      ?= $(OUTPUTDIR)/AngelAuraAmethyst.app
 POJAV_JRE8_DIR        ?= $(SOURCEDIR)/depends/java-8-openjdk
 POJAV_JRE17_DIR       ?= $(SOURCEDIR)/depends/java-17-openjdk
 POJAV_JRE21_DIR       ?= $(SOURCEDIR)/depends/java-21-openjdk
+POJAV_JRE25_DIR       ?= $(SOURCEDIR)/depends/java-25-openjdk
 
 # Function to use later for checking dependencies
 METHOD_DEPCHECK   = $(shell $(1) >/dev/null 2>&1 && echo 1)
@@ -154,18 +152,6 @@ METHOD_PACKAGE = \
 		zip --symlinks -r $(OUTPUTDIR)/org.angelauramc.amethyst.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload --exclude='Payload/AngelAuraAmethyst.app/java_runtimes/*'; \
 	fi
 
-# Function to download and unpack Java runtimes.
-METHOD_JAVA_UNPACK = \
-	cd $(SOURCEDIR)/depends; \
-	if [ ! -f "java-$(1)-openjdk/release" ] && [ ! -f "$(ls jre$(1)-*.tar.xz)" ]; then \
-		if [ "$(RUNNER)" != "1" ]; then \
-			wget '$(2)' -q --show-progress; \
-			unzip jre*-ios-aarch64.zip && rm jre*-ios-aarch64.zip; \
-		fi; \
-		mkdir -p java-$(1)-openjdk; \
-		tar xvf jre$(1)-*.tar.xz -C java-$(1)-openjdk; \
-	fi
-
 # Function to codesign binaries.
 METHOD_CODESIGN = \
 	codesign --remove-signature $(2); \
@@ -199,8 +185,8 @@ ifneq ($(call METHOD_DEPCHECK,ldid),1)
 $(error You need to install ldid)
 endif
 
-ifneq ($(call METHOD_DEPCHECK,wget --version),1)
-$(error You need to install wget)
+ifneq ($(call METHOD_DEPCHECK,curl --version),1)
+$(error You need to install curl)
 endif
 
 ifeq ($(DETECTPLAT),Linux)
@@ -255,7 +241,7 @@ check:
 		$(info $(shell printf "%-20s" "$(v)") = $(value $(v)))) \
 	)
 
-native: dep_mg
+native: dep_mg dep_spvc
 	echo '[Amethyst v$(VERSION)] native - start'
 	mkdir -p $(WORKINGDIR)
 	cd $(WORKINGDIR) && cmake \
@@ -284,21 +270,10 @@ java:
 
 jre: native
 	echo '[Amethyst v$(VERSION)] jre - start'
-	mkdir -p $(SOURCEDIR)/depends
-	cd $(SOURCEDIR)/depends; \
-	$(call METHOD_JAVA_UNPACK,8,'https://crystall1ne.dev/cdn/amethyst-ios/jre8-ios-aarch64.zip'); \
-	$(call METHOD_JAVA_UNPACK,17,'https://crystall1ne.dev/cdn/amethyst-ios/jre17-ios-aarch64.zip'); \
-	$(call METHOD_JAVA_UNPACK,21,'https://crystall1ne.dev/cdn/amethyst-ios/jre21-ios-aarch64.zip'); \
-	if [ -f "$(ls jre*.tar.xz)" ]; then rm $(SOURCEDIR)/depends/jre*.tar.xz; fi; \
-	cd $(SOURCEDIR); \
-	rm -rf $(SOURCEDIR)/depends/java-*-openjdk/{ASSEMBLY_EXCEPTION,bin,include,jre,legal,LICENSE,man,THIRD_PARTY_README,lib/{ct.sym,jspawnhelper,libjsig.dylib,src.zip,tools.jar}}; \
-	$(call METHOD_DIRCHECK,$(OUTPUTDIR)/java_runtimes); \
-	cp -R $(POJAV_JRE8_DIR) $(OUTPUTDIR)/java_runtimes; \
-	cp -R $(POJAV_JRE17_DIR) $(OUTPUTDIR)/java_runtimes; \
-	cp -R $(POJAV_JRE21_DIR) $(OUTPUTDIR)/java_runtimes; \
-	cp $(WORKINGDIR)/libawt_xawt.dylib $(OUTPUTDIR)/java_runtimes/java-8-openjdk/lib; \
-	cp $(WORKINGDIR)/libawt_xawt.dylib $(OUTPUTDIR)/java_runtimes/java-17-openjdk/lib;
-	cp $(WORKINGDIR)/libawt_xawt.dylib $(OUTPUTDIR)/java_runtimes/java-21-openjdk/lib
+	bash tools/build/stage-runtime.sh 8 $(POJAV_JRE8_DIR) $(SOURCEDIR)/depends $(OUTPUTDIR)/java_runtimes $(WORKINGDIR)/libawt_xawt.dylib
+	bash tools/build/stage-runtime.sh 17 $(POJAV_JRE17_DIR) $(SOURCEDIR)/depends $(OUTPUTDIR)/java_runtimes $(WORKINGDIR)/libawt_xawt.dylib
+	bash tools/build/stage-runtime.sh 21 $(POJAV_JRE21_DIR) $(SOURCEDIR)/depends $(OUTPUTDIR)/java_runtimes $(WORKINGDIR)/libawt_xawt.dylib
+	bash tools/build/stage-runtime.sh 25 $(POJAV_JRE25_DIR) $(SOURCEDIR)/depends $(OUTPUTDIR)/java_runtimes $(WORKINGDIR)/libawt_xawt.dylib
 	echo '[Amethyst v$(VERSION)] jre - end'
 
 dep_mg:
@@ -318,6 +293,18 @@ dep_mg:
 	cmake --build $(WORKINGDIR)/mobileglues --config RelWithDebInfo -j$(JOBS) --target mobileglues
 	cp $(WORKINGDIR)/mobileglues/libmobileglues.dylib $(WORKINGDIR)/libmobileglues.dylib
 	echo '[Amethyst v$(VERSION)] dep_mg - end'
+
+# The renderer links SPIRV-Cross statically. LWJGL loads its C API as a separate dylib.
+SPIRV_CROSS_DIR := Natives/external/MobileGlues/MobileGlues-cpp/3rdparty/SPIRV-Cross
+dep_spvc:
+	cmake -S "$(SPIRV_CROSS_DIR)" -B $(WORKINGDIR)/spirv-cross \
+		-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+		-DCMAKE_OSX_SYSROOT="$(SDKPATH)" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+		-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_BUILD_TYPE=Release \
+		-DSPIRV_CROSS_SHARED=ON -DSPIRV_CROSS_STATIC=OFF \
+		-DSPIRV_CROSS_CLI=OFF -DSPIRV_CROSS_ENABLE_TESTS=OFF
+	cmake --build $(WORKINGDIR)/spirv-cross -j$(JOBS) --target spirv-cross-c-shared
+	cp -L $(WORKINGDIR)/spirv-cross/libspirv-cross-c-shared.dylib $(WORKINGDIR)/libspirv-cross.dylib
 
 assets:
 	echo '[Amethyst v$(VERSION)] assets - start'
@@ -341,6 +328,12 @@ payload: native dep_mg java jre assets
 	$(call METHOD_DIRCHECK,$(WORKINGDIR)/AngelAuraAmethyst.app/libs_caciocavallo17)
 	cp -R $(SOURCEDIR)/Natives/resources/en.lproj/LaunchScreen.storyboardc $(WORKINGDIR)/AngelAuraAmethyst.app/Base.lproj/ || exit 1
 	cp -R $(SOURCEDIR)/Natives/resources/* $(WORKINGDIR)/AngelAuraAmethyst.app/ || exit 1
+	mkdir -p $(WORKINGDIR)/AngelAuraAmethyst.app/Acknowledgements
+	cp LICENSE README.md $(WORKINGDIR)/AngelAuraAmethyst.app/Acknowledgements/
+	for dependency in AFNetworking DBNumberedSlider MobileGlues fishhook; do \
+		cp Natives/external/$$dependency/LICENSE $(WORKINGDIR)/AngelAuraAmethyst.app/Acknowledgements/$$dependency-LICENSE; \
+	done
+	cp "$(SPIRV_CROSS_DIR)/LICENSE" $(WORKINGDIR)/AngelAuraAmethyst.app/licenses/SPIRV-Cross.txt
 	cp $(WORKINGDIR)/*.dylib $(WORKINGDIR)/AngelAuraAmethyst.app/Frameworks/ || exit 1
 	cp -R $(SOURCEDIR)/JavaApp/libs/others/* $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
 	cp $(SOURCEDIR)/JavaApp/build/*.jar $(WORKINGDIR)/AngelAuraAmethyst.app/libs/ || exit 1
@@ -409,9 +402,7 @@ package: payload
 	
 dsym: payload
 	echo '[Amethyst v$(VERSION)] dsym - start'
-	dsymutil --arch arm64 $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/AngelAuraAmethyst; \
-	rm -rf $(OUTPUTDIR)/AngelAuraAmethyst.dSYM; \
-	mv $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/AngelAuraAmethyst.dSYM $(OUTPUTDIR)/AngelAuraAmethyst.dSYM
+	dsymutil --arch arm64 $(OUTPUTDIR)/Payload/AngelAuraAmethyst.app/AngelAuraAmethyst -o $(OUTPUTDIR)/AngelAuraAmethyst.dSYM
 	echo '[Amethyst v$(VERSION)] dsym - end'
 	
 codesign:

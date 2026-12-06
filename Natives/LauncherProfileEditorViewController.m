@@ -16,7 +16,7 @@
 @property(nonatomic) UISegmentedControl* versionTypeControl;
 @property(nonatomic) UIPickerView* versionPickerView;
 @property(nonatomic) UIToolbar* versionPickerToolbar;
-@property(nonatomic) int versionSelectedAt;
+@property(nonatomic) NSInteger versionSelectedAt;
 @end
 
 @implementation LauncherProfileEditorViewController
@@ -279,31 +279,23 @@
         }
     }
 
-    if (self.versionSelectedAt == -1) {
+    NSUInteger row = NSNotFound;
+    if (self.versionSelectedAt >= 0 && self.versionSelectedAt < self.versionList.count) {
+        NSObject *nearest = [MinecraftResourceUtils findNearestVersion:self.versionList[self.versionSelectedAt] expectedType:self.versionTypeControl.selectedSegmentIndex];
+        if (nearest) row = [newVersionList indexOfObject:nearest];
+    }
+    if (row == NSNotFound) {
         NSDictionary *selected = (id)[MinecraftResourceUtils findVersion:self.versionTextField.text inList:newVersionList];
-        self.versionSelectedAt = [newVersionList indexOfObject:selected];
-    } else {
-        // Find the most matching version for this type
-        NSObject *lastSelected = nil; 
-        if (self.versionList.count > self.versionSelectedAt) {
-            lastSelected = self.versionList[self.versionSelectedAt];
-        }
-        if (lastSelected != nil) {
-            NSObject *nearest = [MinecraftResourceUtils findNearestVersion:lastSelected expectedType:self.versionTypeControl.selectedSegmentIndex];
-            if (nearest != nil) {
-                self.versionSelectedAt = [newVersionList indexOfObject:(id)nearest];
-            }
-        }
-        lastSelected = nil;
-        // Get back the currently selected in case none matching version found
-        self.versionSelectedAt = MIN(abs(self.versionSelectedAt), newVersionList.count - 1);
+        if (selected) row = [newVersionList indexOfObject:selected];
     }
 
     self.versionList = newVersionList;
     [self.versionPickerView reloadAllComponents];
-    if (self.versionSelectedAt != -1) {
-        [self.versionPickerView selectRow:self.versionSelectedAt inComponent:0 animated:NO];
-        [self pickerView:self.versionPickerView didSelectRow:self.versionSelectedAt inComponent:0];
+    self.versionSelectedAt = -1;
+    if (newVersionList.count) {
+        if (row == NSNotFound) row = 0;
+        [self.versionPickerView selectRow:row inComponent:0 animated:NO];
+        [self pickerView:self.versionPickerView didSelectRow:row inComponent:0];
     }
 }
 

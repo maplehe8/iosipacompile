@@ -4,7 +4,7 @@
 #import "AccountListViewController.h"
 #import "AFNetworking.h"
 #import "LauncherPreferences.h"
-#import "UIImageView+AFNetworking.h"
+#import "PLAccountSkin.h"
 #import "ios_uikit_bridge.h"
 #import "utils.h"
 
@@ -56,8 +56,10 @@
     }
 
     if (indexPath.row == self.accountList.count) {
+        [cell.imageView.layer setValue:nil forKey:@"accountImageRequest"];
         cell.imageView.image = [UIImage imageNamed:@"IconAdd"];
         cell.textLabel.text = localize(@"login.option.add", nil);
+        cell.detailTextLabel.text = nil;
         return cell;
     }
 
@@ -75,8 +77,18 @@
         cell.detailTextLabel.text = selected[@"xboxGamertag"];
     }
 
-    cell.imageView.contentMode = UIViewContentModeCenter;
-    [cell.imageView setImageWithURL:[NSURL URLWithString:[selected[@"profilePicURL"] stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"]] placeholderImage:[UIImage imageNamed:@"DefaultAccount"]];
+    cell.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    cell.imageView.layer.magnificationFilter = kCAFilterNearest;
+    cell.imageView.layer.minificationFilter = kCAFilterNearest;
+    NSObject *request = [NSObject new];
+    [cell.imageView.layer setValue:request forKey:@"accountImageRequest"];
+    __weak UITableViewCell *weakCell = cell;
+    [PLAccountSkin loadHeadForAccount:selected completion:^(UIImage *head) {
+        if ([weakCell.imageView.layer valueForKey:@"accountImageRequest"] == request) {
+            weakCell.imageView.image = head;
+            [weakCell setNeedsLayout];
+        }
+    }];
 
     return cell;
 }
@@ -184,8 +196,7 @@
             [self presentViewController:controller animated:YES completion:nil];
         } else {
             id callback = ^(id status, BOOL success) {
-                self.whenItemSelected();
-                [self dismissViewControllerAnimated:YES completion:nil];
+                if (success) [self dismissViewControllerAnimated:YES completion:self.whenItemSelected];
             };
             [[[LocalAuthenticator alloc] initWithInput:usernameField.text] loginWithCallback:callback];
         }
@@ -258,23 +269,21 @@
 }
 
 - (void)callbackMicrosoftAuth:(id)status success:(BOOL)success forCell:(UITableViewCell *)cell {
-    if (status != nil) {
-        if (success) {
-            cell.detailTextLabel.text = status;
-        } else {
-            self.modalInPresentation = NO;
-            self.tableView.userInteractionEnabled = YES;
-            [self removeActivityIndicatorFrom:cell];
-            cell.detailTextLabel.text = [status localizedDescription];
-            NSData *errorData = ((NSError *)status).userInfo[AFNetworkingOperationFailingURLResponseDataErrorKey];
-            NSString *errorStr = [[NSString alloc] initWithData:errorData encoding:NSUTF8StringEncoding];
-            NSLog(@"[MSA] Error: %@", errorStr);
-            showDialog(localize(@"Error", nil), errorStr);
-        }
-    } else if (success) {
-        self.whenItemSelected();
+    if (!success) {
+        self.modalInPresentation = NO;
+        self.tableView.userInteractionEnabled = YES;
         [self removeActivityIndicatorFrom:cell];
-        [self dismissViewControllerAnimated:YES completion:nil];
+        // A nil failure is already explained by the authenticator (for example, a save error).
+        if (status) {
+            NSString *message = [status isKindOfClass:NSError.class] ? [status localizedDescription] : [status description];
+            cell.detailTextLabel.text = message;
+            showDialog(localize(@"Error", nil), message);
+        }
+    } else if (status) {
+        cell.detailTextLabel.text = status;
+    } else {
+        [self removeActivityIndicatorFrom:cell];
+        [self dismissViewControllerAnimated:YES completion:self.whenItemSelected];
     }
 }
 

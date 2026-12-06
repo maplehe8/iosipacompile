@@ -1,47 +1,144 @@
 #import "TrackedTextField.h"
-#import "ios_uikit_bridge.h"
-#import "utils.h"
 #include "glfw_keycodes.h"
 
 extern bool isUseStackQueueCall;
 
-// There are private functions that we are unable to find public replacements
-// (Both are found by placing breakpoints)
-@interface UITextField(private)
-- (NSRange)insertFilteredText:(NSString *)text;
-- (id) replaceRangeWithTextWithoutClosingTyping:(UITextRange *)range replacementText:(NSString *)text;
-@end
-
 @interface TrackedTextField()
-@property(nonatomic) int lastTextPos;
+@property(nonatomic, copy) NSString *committedText;
+@property(nonatomic) NSUInteger lastTextPos;
+@property(nonatomic) NSUInteger textUpdateDepth;
 @property(nonatomic) CGFloat lastPointX;
 @end
 
 @implementation TrackedTextField
 
-- (void)sendMultiBackspaces:(int)times {
-    for (int i = 0; i < times; i++) {
-        self.sendKey(GLFW_KEY_BACKSPACE, 0, 1, 0);
-        self.sendKey(GLFW_KEY_BACKSPACE, 0, 0, 0);
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.committedText = self.text ?: @"";
+        [self addTarget:self action:@selector(syncCommittedText) forControlEvents:UIControlEventEditingChanged];
+    }
+    return self;
+}
+
+- (void)tapKey:(int)key count:(NSUInteger)count {
+    for (NSUInteger i = 0; i < count; i++) {
+        self.sendKey(key, 0, 1, 0);
+        self.sendKey(key, 0, 0, 0);
     }
 }
 
-// workaround pasted text not being caught
-- (void)paste:(id)sender {
-    [super paste:sender];
-    [self sendText:UIPasteboard.generalPasteboard.string];
+static NSUInteger scalarCount(NSString *text, NSUInteger start, NSUInteger end) {
+    NSString *slice = [text substringWithRange:NSMakeRange(start, end - start)];
+    return [slice lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] / sizeof(uint32_t);
+}
+
+- (void)moveCursorInText:(NSString *)text from:(NSUInteger)from to:(NSUInteger)to {
+    if (from < to) {
+        [self tapKey:GLFW_KEY_DPAD_RIGHT count:scalarCount(text, from, to)];
+    } else if (from > to) {
+        [self tapKey:GLFW_KEY_DPAD_LEFT count:scalarCount(text, to, from)];
+    }
 }
 
 - (void)sendText:(NSString *)text {
-    for (int i = 0; i < text.length; i++) {
-        // Directly convert unichar to jchar since both are in UTF-16 encoding.
-        unichar theChar = [text characterAtIndex:i];
-        if (isUseStackQueueCall && self.sendCharMods != nil) {
-            self.sendCharMods(theChar, 0);
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar first = [text characterAtIndex:i];
+        jint codepoint = first;
+        if (CFStringIsSurrogateHighCharacter(first) && i + 1 < text.length &&
+            CFStringIsSurrogateLowCharacter([text characterAtIndex:i+1])) {
+            codepoint = CFStringGetLongCharacterForSurrogatePair(first, [text characterAtIndex:++i]);
+        }
+        if (isUseStackQueueCall && self.sendCharMods) {
+            self.sendCharMods(codepoint, 0);
         } else {
-            self.sendChar(theChar);
+            self.sendChar(codepoint);
         }
     }
+}
+
+- (void)syncCommittedText {
+    if (self.textUpdateDepth || self.markedTextRange) return;
+    NSString *previous = self.committedText ?: @"";
+    NSString *current = self.text ?: @"";
+    if ([previous isEqualToString:current]) return;
+
+    NSUInteger oldCursor = MIN(self.lastTextPos, previous.length);
+    UITextRange *selection = self.selectedTextRange;
+    NSUInteger newCursor = selection ? [self offsetFromPosition:self.beginningOfDocument toPosition:selection.start] : current.length;
+    newCursor = MIN(newCursor, current.length);
+
+    // The game already contains the committed prefix and suffix. Preserve both around the edit.
+    NSUInteger start = 0, oldEnd = previous.length, newEnd = current.length;
+    while (start < oldCursor && start < newCursor && [previous characterAtIndex:start] == [current characterAtIndex:start]) {
+        start++;
+    }
+    if (start && CFStringIsSurrogateHighCharacter([previous characterAtIndex:start-1])) start--;
+    while (oldEnd > oldCursor && newEnd > newCursor && [previous characterAtIndex:oldEnd-1] == [current characterAtIndex:newEnd-1]) {
+        oldEnd--;
+        newEnd--;
+    }
+    if (oldEnd < previous.length && CFStringIsSurrogateLowCharacter([previous characterAtIndex:oldEnd])) {
+        oldEnd++;
+        newEnd++;
+    }
+
+    [self moveCursorInText:previous from:oldCursor to:oldEnd];
+    [self tapKey:GLFW_KEY_BACKSPACE count:scalarCount(previous, start, oldEnd)];
+    [self sendText:[current substringWithRange:NSMakeRange(start, newEnd-start)]];
+    [self moveCursorInText:current from:newEnd to:newCursor];
+    self.committedText = current;
+    self.lastTextPos = newCursor;
+}
+
+- (void)setMarkedText:(NSString *)text selectedRange:(NSRange)range {
+    self.textUpdateDepth++;
+    [super setMarkedText:text selectedRange:range];
+    self.textUpdateDepth--;
+    [self syncCommittedText];
+}
+
+- (void)setAttributedMarkedText:(NSAttributedString *)text selectedRange:(NSRange)range {
+    self.textUpdateDepth++;
+    [super setAttributedMarkedText:text selectedRange:range];
+    self.textUpdateDepth--;
+    [self syncCommittedText];
+}
+
+- (void)unmarkText {
+    self.textUpdateDepth++;
+    [super unmarkText];
+    self.textUpdateDepth--;
+    [self syncCommittedText];
+}
+
+- (void)insertText:(NSString *)text {
+    self.textUpdateDepth++;
+    [super insertText:text];
+    self.textUpdateDepth--;
+    [self syncCommittedText];
+}
+
+- (void)deleteBackward {
+    if (!self.markedTextRange && (self.text.length == 0 || [self.text isEqualToString:@" "])) {
+        // Allow deleting existing game text beyond the field's initial placeholder.
+        [self tapKey:GLFW_KEY_BACKSPACE count:1];
+        return;
+    }
+    self.textUpdateDepth++;
+    [super deleteBackward];
+    self.textUpdateDepth--;
+    [self syncCommittedText];
+}
+
+- (BOOL)hasText {
+    return YES;
+}
+
+- (void)setText:(NSString *)text {
+    [super setText:text];
+    self.committedText = text ?: @"";
+    self.lastTextPos = text.length;
 }
 
 - (void)beginFloatingCursorAtPoint:(CGPoint)point {
@@ -49,24 +146,13 @@ extern bool isUseStackQueueCall;
     self.lastPointX = point.x;
 }
 
-// Handle cursor movement in the empty space
 - (void)updateFloatingCursorAtPoint:(CGPoint)point {
     [super updateFloatingCursorAtPoint:point];
-
-    if (self.lastPointX == 0 || (self.lastTextPos > 0 && self.lastTextPos < self.text.length)) {
-        // This is handled in -[TrackedTextField closestPositionToPoint:]
-        return;
-    }
-
+    if (self.markedTextRange || self.lastPointX == 0 || (self.lastTextPos > 0 && self.lastTextPos < self.text.length)) return;
     CGFloat diff = point.x - self.lastPointX;
-    if (ABS(diff) < 8) {
-        return;
-    }
+    if (ABS(diff) < 8) return;
     self.lastPointX = point.x;
-
-    int key = (diff > 0) ? GLFW_KEY_DPAD_RIGHT : GLFW_KEY_DPAD_LEFT;
-    self.sendKey(key, 0, 1, 0);
-    self.sendKey(key, 0, 0, 0);
+    [self tapKey:(diff > 0 ? GLFW_KEY_DPAD_RIGHT : GLFW_KEY_DPAD_LEFT) count:1];
 }
 
 - (void)endFloatingCursor {
@@ -75,83 +161,13 @@ extern bool isUseStackQueueCall;
 }
 
 - (UITextPosition *)closestPositionToPoint:(CGPoint)point {
-    // Handle cursor movement between characters
     UITextPosition *position = [super closestPositionToPoint:point];
-    int start = [self offsetFromPosition:self.beginningOfDocument toPosition:position];
-    if (start - self.lastTextPos != 0) {
-        int key = (start - self.lastTextPos > 0) ? GLFW_KEY_DPAD_RIGHT : GLFW_KEY_DPAD_LEFT;
-        self.sendKey(key, 0, 1, 0);
-        self.sendKey(key, 0, 0, 0);
+    if (position && !self.textUpdateDepth && !self.markedTextRange && [self.committedText isEqualToString:self.text]) {
+        NSUInteger start = [self offsetFromPosition:self.beginningOfDocument toPosition:position];
+        [self moveCursorInText:self.text from:self.lastTextPos to:start];
+        self.lastTextPos = start;
     }
-    self.lastTextPos = start;
     return position;
-}
-
-- (void)deleteBackward {
-    if (self.text.length > 1) {
-        // Keep the first character (a space)
-        [super deleteBackward];
-    } else {
-        self.text = @" ";
-    }
-    self.lastTextPos = [super offsetFromPosition:self.beginningOfDocument toPosition:self.selectedTextRange.start];
-
-    [self sendMultiBackspaces:1];
-}
-
-- (BOOL)hasText {
-    self.lastTextPos = MAX(self.lastTextPos, 1);
-    return YES;
-}
-
-// Old name: insertText
-- (NSRange)insertFilteredText:(NSString *)text {
-    int cursorPos = [super offsetFromPosition:self.beginningOfDocument toPosition:self.selectedTextRange.start];
-
-    int off = self.lastTextPos - cursorPos;
-    if (off > 0) {
-        // Handle text markup by first deleting N amount of characters equal to the replaced text
-        [self sendMultiBackspaces:off];
-    }
-    // What else is done by past-autocomplete (insert a space after autocompletion)
-    // See -[TrackedTextField replaceRangeWithTextWithoutClosingTyping:replacementText:]
-
-    self.lastTextPos = cursorPos + text.length;
-
-    [self sendText:text];
-
-    NSRange range = [super insertFilteredText:text];
-    return range;
-}
-
-- (id)replaceRangeWithTextWithoutClosingTyping:(UITextRange *)range replacementText:(NSString *)text
-{
-    int oldLength = [super offsetFromPosition:range.start toPosition:range.end];
-
-    // Delete the range of needs for autocompletion
-    [self sendMultiBackspaces:oldLength];
-
-    // Insert the autocompleted text
-    [self sendText:text];
-    self.lastTextPos += text.length - oldLength;
-
-    return [super replaceRangeWithTextWithoutClosingTyping:range replacementText:text];
-}
-
-- (void)setAttributedMarkedText:(NSAttributedString *)markedText selectedRange:(NSRange)selectedRange {
-    // Delete the marked range
-    NSInteger markedLength = [self offsetFromPosition:self.markedTextRange.start toPosition:self.markedTextRange.end];
-    [self sendMultiBackspaces:markedLength];
-
-    [super setAttributedMarkedText:markedText selectedRange:selectedRange];
-
-    // Insert the new text
-    [self sendText:markedText.string];
-}
-
-- (void)setText:(NSString *)text {
-    [super setText:text];
-    self.lastTextPos = text.length;
 }
 
 @end

@@ -27,7 +27,7 @@
 
 - (void)restoreButtonVisibility {
     for (ControlButton *button in self.buttons) {
-        button.hidden = !self.areButtonsVisible;
+        button.hidden = self.hidden || !self.areButtonsVisible;
     }
 }
 

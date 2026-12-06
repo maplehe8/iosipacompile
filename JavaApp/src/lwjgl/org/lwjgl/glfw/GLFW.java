@@ -809,6 +809,10 @@ public class GLFW
         return GLFW_PLATFORM_X11;
     }
 
+    public static boolean glfwPlatformSupported(int platform) {
+        return platform == glfwGetPlatform();
+    }
+
     @NativeType("GLFWwindow *")
     public static long glfwGetCurrentContext() {
         long __functionAddress = Functions.GetCurrentContext;
@@ -833,13 +837,19 @@ public class GLFW
     @NativeType("GLFWmonitor **")
     public static PointerBuffer glfwGetMonitors() {
         PointerBuffer pBuffer = PointerBuffer.allocateDirect(1);
-        pBuffer.put(glfwGetPrimaryMonitor());
+        pBuffer.put(0, glfwGetPrimaryMonitor());
         return pBuffer;
     }
 
     public static long glfwGetPrimaryMonitor() {
         // Prevent NULL check
         return 1L;
+    }
+
+    @Nullable
+    @NativeType("char const *")
+    public static String glfwGetMonitorName(@NativeType("GLFWmonitor *") long monitor) {
+        return monitor == glfwGetPrimaryMonitor() ? "iOS Display" : null;
     }
 
     public static void glfwGetMonitorPos(@NativeType("GLFWmonitor *") long monitor, @Nullable @NativeType("int *") IntBuffer xpos, @Nullable @NativeType("int *") IntBuffer ypos) {
@@ -970,10 +980,25 @@ public class GLFW
     public static long nglfwCreateContext(long share) {
         return invokePP(share, Functions.CreateContext);
     }
+    public static long nglfwCreateWindow(int width, int height, long title, long monitor, long share) {
+        return createWindow(memUTF8(title), share);
+    }
+
+    public static long glfwCreateWindow(int width, int height, ByteBuffer title, long monitor, long share) {
+        if (CHECKS) {
+            checkNT1(title);
+        }
+        return nglfwCreateWindow(width, height, memAddress(title), monitor, share);
+    }
+
     public static long glfwCreateWindow(int width, int height, CharSequence title, long monitor, long share) {
+        return createWindow(title, share);
+    }
+
+    private static long createWindow(CharSequence title, long share) {
         // Create an ACTUAL EGL context
         long ptr = nglfwCreateContext(share);
-        //nativeEglMakeCurrent(ptr);
+        if (ptr == 0) return 0;
         GLFWWindowProperties win = new GLFWWindowProperties();
         // win.width = width;
         // win.height = height;
@@ -1088,7 +1113,7 @@ public class GLFW
     public static void glfwPostEmptyEvent() {}
 
     public static int glfwGetInputMode(@NativeType("GLFWwindow *") long window, int mode) {
-        return internalGetWindow(window).inputModes.get(mode);
+        return internalGetWindow(window).inputModes.getOrDefault(mode, mode == GLFW_CURSOR ? GLFW_CURSOR_NORMAL : GLFW_FALSE);
     }
 
     public static void glfwSetInputMode(@NativeType("GLFWwindow *") long window, int mode, int value) {

@@ -99,37 +99,47 @@ UIEdgeInsets getDefaultSafeArea() {
 #pragma mark Java runtime
 
 NSString* getSelectedJavaHome(NSString* defaultJRETag, int minVersion) {
-    NSDictionary *pref = getPrefObject(@"java.java_homes");
-    NSDictionary<NSString *, NSString *> *selected = pref[@"0"];
-    NSString *selectedVer = selected[defaultJRETag];
-    if (minVersion > selectedVer.intValue) {
-        NSArray *sortedVersions = [pref.allKeys valueForKeyPath:@"self.integerValue"];
-        sortedVersions = [sortedVersions sortedArrayUsingSelector:@selector(compare:)];
-        for (NSNumber *version in sortedVersions) {
-            if (version.intValue >= minVersion) {
-                selectedVer = version.stringValue;
-                break;
-            }
+    NSDictionary *homes = getPrefObject(@"java.java_homes");
+    NSString *preferred = homes[@"0"][defaultJRETag];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *bundledRoot = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"java_runtimes"];
+    NSMutableDictionary<NSString *, NSString *> *candidates = [NSMutableDictionary new];
+    for (NSString *directory in [fm contentsOfDirectoryAtPath:bundledRoot error:nil]) {
+        NSArray *parts = [directory componentsSeparatedByString:@"-"];
+        if (parts.count == 3 && [parts[0] isEqualToString:@"java"] && [parts[2] isEqualToString:@"openjdk"]) {
+            candidates[parts[1]] = [bundledRoot stringByAppendingPathComponent:directory];
         }
-        if (!selectedVer) {
-            NSLog(@"Error: requested Java >= %d was not installed!", minVersion);
-            return nil;
+    }
+    for (NSString *version in homes) {
+        NSString *directory = homes[version];
+        if (version.intValue <= 0 || ![directory isKindOfClass:NSString.class] || [directory isEqualToString:@"internal"]) {
+            continue;
+        }
+        NSString *path = [NSString stringWithFormat:@"%s/java_runtimes/%@", getenv("POJAV_HOME"), directory];
+        if ([fm fileExistsAtPath:[path stringByAppendingPathComponent:@"release"]] &&
+            ![fm fileExistsAtPath:[path stringByAppendingPathComponent:@".installing"]]) {
+            candidates[version] = path;
         }
     }
 
-    id selectedDir = pref[selectedVer];
-    if ([selectedDir isEqualToString:@"internal"]) {
-        selectedDir = [NSString stringWithFormat:@"%@/java_runtimes/java-%@-openjdk", NSBundle.mainBundle.bundlePath, selectedVer];
-    } else {
-        selectedDir = [NSString stringWithFormat:@"%s/java_runtimes/%@", getenv("POJAV_HOME"), selectedDir];
+    NSString *bestVersion = nil;
+    for (NSString *version in candidates) {
+        if (version.intValue < MAX(minVersion, 1) ||
+            ![fm fileExistsAtPath:[candidates[version] stringByAppendingPathComponent:@"release"]]) {
+            continue;
+        }
+        if ([version isEqualToString:preferred]) {
+            return candidates[version];
+        }
+        if (!bestVersion || version.intValue < bestVersion.intValue) {
+            bestVersion = version;
+        }
     }
-
-    if ([NSFileManager.defaultManager fileExistsAtPath:selectedDir]) {
-        return selectedDir;
-    } else {
-        NSLog(@"Error: selected runtime for %@ does not exist: %@", defaultJRETag, selectedDir);
-        return nil;
+    if (bestVersion) {
+        return candidates[bestVersion];
     }
+    NSLog(@"Error: requested Java >= %d was not installed!", minVersion);
+    return nil;
 }
 
 #pragma mark Renderer
