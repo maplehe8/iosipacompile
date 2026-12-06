@@ -1,0 +1,148 @@
+name: Investigate iPad Java startup
+on:
+  push:
+    branches: [verify-ipad-startup]
+permissions:
+  contents: read
+jobs:
+  simulator-package:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.1.1'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '8'
+      - run: |
+          brew install make ldid
+          BOOTJDK="$JAVA_HOME/bin" PLATFORM=7 gmake -j"$(sysctl -n hw.ncpu)" package > "$RUNNER_TEMP/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/build.log"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator-package
+          path: artifacts/org.angelauramc.amethyst-1.0-iossimulator.ipa
+          if-no-files-found: error
+          retention-days: 2
+  replay:
+    needs: simulator-package
+    if: always()
+    runs-on: macos-26
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: needs.simulator-package.result == 'success'
+        with:
+          name: simulator-package
+          path: sim-build
+      - name: Boot the reported iPad model and compare packages
+        shell: bash
+        run: |
+          set -eu
+          mkdir evidence
+          xcodebuild -version
+          uname -m
+          xcrun simctl list runtimes -j > evidence/runtimes.json
+          xcrun simctl list devicetypes -j > evidence/models.json
+          cat > /tmp/select-ipad.py <<'PY'
+          import json, subprocess
+          types=json.load(open('evidence/models.json'))['devicetypes']
+          model=next(t for t in types if t['name']=='iPad Pro (12.9-inch) (6th generation)')
+          runtimes=[r for r in json.load(open('evidence/runtimes.json'))['runtimes'] if r.get('isAvailable') and '.iOS-' in r['identifier']]
+          def rank(r):
+              major,minor,*_=map(int,(r['version']+'.0').split('.'))
+              return (abs(major-26),abs(minor-6))
+          for runtime in sorted(runtimes,key=rank):
+              cmd=['xcrun','simctl','create','Amethyst issue 3',model['identifier'],runtime['identifier']]
+              run=subprocess.run(cmd,text=True,capture_output=True)
+              if run.returncode==0:
+                  open('evidence/config.txt','w').write(str((model['name'],runtime['version'],runtime.get('buildversion'))))
+                  print(run.stdout.strip()); break
+          else: raise RuntimeError('No compatible installed runtime for the reported iPad model')
+          PY
+          device=$(python3 /tmp/select-ipad.py)
+          cat evidence/config.txt
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          cat > /tmp/java-start.c <<'C'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          typedef int (*Launcher)(int,char **,int,const char **,int,const char **,const char *,const char *,const char *,const char *,unsigned char,unsigned char,unsigned char,int);
+          int main(int argc,char **argv) {
+              if (argc!=4) return 2;
+              char jli[4096],java[4096];
+              snprintf(jli,sizeof(jli),"%s/lib/libjli.dylib",argv[1]);
+              snprintf(java,sizeof(java),"%s/bin/java",argv[1]);
+              setenv("JAVA_HOME",argv[1],1);
+              setenv("INTERNAL_JLI_PATH",jli,1);
+              void *lib=dlopen(jli,RTLD_NOW|RTLD_GLOBAL);
+              if(!lib){fprintf(stderr,"JLI loader: %s\n",dlerror());return 3;}
+              Launcher start=(Launcher)dlsym(lib,"JLI_Launch");
+              if(!start){fprintf(stderr,"JLI symbol: %s\n",dlerror());return 4;}
+              char *args[]={java,"-Xms128M",argv[2],"-cp",argv[3],"StartupCheck",NULL};
+              puts("Entering JLI_Launch"); fflush(stdout);
+              return start(6,args,0,NULL,0,NULL,"17","17","java","java",0,0,0,0);
+          }
+          C
+          xcrun --sdk iphonesimulator clang -target arm64-apple-ios14.0-simulator /tmp/java-start.c -o /tmp/amethyst-java-start
+          cat > /tmp/StartupCheck.java <<'JAVA'
+          public class StartupCheck {
+              public static void main(String[] args) throws Exception {
+                  System.out.println("Reached Java main on " + System.getProperty("java.runtime.version"));
+                  Class<?> game = Class.forName("net.minecraft.client.main.Main", false, StartupCheck.class.getClassLoader());
+                  System.out.println("Loaded Minecraft 1.20.4 entry class: " + game.getName());
+              }
+          }
+          JAVA
+          javac --release 17 -d /tmp /tmp/StartupCheck.java
+          python3 - <<'PY'
+          import hashlib,json,urllib.request
+          def get(url): return urllib.request.urlopen(url,timeout=60).read()
+          versions=json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions']
+          v=next(i for i in versions if i['id']=='1.20.4'); data=get(v['url']); assert hashlib.sha1(data).hexdigest()==v['sha1']; c=json.loads(data)['downloads']['client']; b=get(c['url']); assert hashlib.sha1(b).hexdigest()==c['sha1']; open('/tmp/client-1.20.4.jar','wb').write(b)
+          PY
+          for tag in 1.0.0 maintenance-2026-12-05 simulator; do
+            mkdir "$tag"
+            if test "$tag" = simulator; then
+              test -d sim-build || continue
+              unzip -q sim-build/*.ipa -d "$tag"
+            else
+              curl -fLsS --retry 3 "https://github.com/maplehe8/iosipacompile/releases/download/$tag/org.angelauramc.amethyst-1.0-ios.ipa" -o "$tag/app.ipa"
+              shasum -a 256 "$tag/app.ipa"
+              unzip -q "$tag/app.ipa" -d "$tag"
+            fi
+            app="$PWD/$tag/Payload/AngelAuraAmethyst.app"
+            jre="$app/java_runtimes/java-17-openjdk"
+            cp "$jre/release" "evidence/$tag-jre.txt"
+            xcrun vtool -show-build "$jre/lib/libjli.dylib" > "evidence/$tag-platform.txt"
+            if xcrun simctl install "$device" "$app" > "evidence/$tag-install.txt" 2>&1; then
+              xcrun simctl launch "$device" org.angelauramc.amethyst > "evidence/$tag-launch.txt" 2>&1 || true
+              sleep 5
+              xcrun simctl io "$device" screenshot "evidence/$tag-screen.png" || true
+              xcrun simctl terminate "$device" org.angelauramc.amethyst || true
+              xcrun simctl uninstall "$device" org.angelauramc.amethyst
+            fi
+            python3 - "$device" "$jre" "$tag" <<'PY'
+          import subprocess,sys
+          dev,jre,tag=sys.argv[1:]; path=f'evidence/{tag}-java-start.txt'
+          with open(path,'w') as out:
+              try:
+                  command=['xcrun','simctl','spawn',dev,'/tmp/amethyst-java-start',jre,'-Xmx3325M','/tmp:/tmp/client-1.20.4.jar']
+                  result=subprocess.run(command,stdout=out,stderr=subprocess.STDOUT,timeout=60); print('Simulator process exit',result.returncode,file=out)
+              except subprocess.TimeoutExpired: print('Java startup exceeded 60 seconds',file=out)
+          PY
+            cat "evidence/$tag-install.txt" "evidence/$tag-java-start.txt"
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-java-startup-evidence
+          path: evidence
+          retention-days: 14
