@@ -11,6 +11,7 @@
 #import "ALTServerConnection.h"
 #import "PLAccountSkin.h"
 #import "TrackedTextField.h"
+#import "DownloadProgressViewController.h"
 
 extern bool isUseStackQueueCall;
 
@@ -202,6 +203,72 @@ static void testCommittedIMEText(void) {
     isUseStackQueueCall = previousQueueMode;
 }
 
+@interface MinecraftResourceDownloadTask (ProgressTesting)
+- (void)prepareForDownload;
+- (void)addDownloadProgress:(NSProgress *)progress size:(NSUInteger)size name:(NSString *)name;
+- (void)finishFileProgress:(NSProgress *)progress;
+@end
+
+static NSString *modFilename(NSInteger row) {
+    return [NSString stringWithFormat:@"mods/fixture-%ld.jar", (long)row];
+}
+
+static void testDownloadDetails(void (^completion)(void)) {
+    MinecraftResourceDownloadTask *task = [MinecraftResourceDownloadTask new];
+    [task prepareForDownload];
+    const NSInteger count = 96;
+    NSProgress *empty = [NSProgress progressWithTotalUnitCount:-1];
+    for (NSInteger row = 0; row < count; row++) {
+        NSProgress *file = row == count - 1 ? empty : [NSProgress progressWithTotalUnitCount:64];
+        [task addDownloadProgress:file size:file == empty ? 0 : 64 name:modFilename(row)];
+        if (row % 2 == 0) file.completedUnitCount = 64;
+    }
+    DownloadProgressViewController *details = [[DownloadProgressViewController alloc] initWithTask:task];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:details];
+    [testWindow.rootViewController presentViewController:nav animated:NO completion:^{
+        // KVO updates the table on the main queue. Check it after the observer's queued work.
+        task.textProgress.completedUnitCount = 1;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UITableView *table = details.tableView;
+            [table layoutIfNeeded];
+            require([table numberOfRowsInSection:0] == count, @"All 96 download rows have a matching file and progress");
+            NSMapTable<UITableViewCell *, NSNumber *> *seen = [NSMapTable strongToStrongObjectsMapTable];
+            BOOL reused = NO, consistent = YES;
+            CGFloat initialHeight = table.visibleCells.firstObject.bounds.size.height;
+            for (NSInteger row = 0; row < count; row += 8) {
+                [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0] atScrollPosition:UITableViewScrollPositionTop animated:NO];
+                [table layoutIfNeeded];
+                for (NSIndexPath *path in table.indexPathsForVisibleRows) {
+                    UITableViewCell *cell = [table cellForRowAtIndexPath:path];
+                    NSNumber *previous = [seen objectForKey:cell];
+                    reused |= previous && previous.integerValue != path.row;
+                    [seen setObject:@(path.row) forKey:cell];
+                    UITableViewCellAccessoryType expected = path.row % 2 == 0 ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+                    consistent &= [cell.textLabel.text isEqualToString:modFilename(path.row)] && cell.accessoryType == expected
+                        && cell.accessoryView == nil && cell.bounds.size.height <= initialHeight + 1;
+                }
+            }
+            require(reused && consistent && initialHeight > 0, @"Reused download cells retain the correct filename, checkmark and row height");
+            NSIndexPath *last = [NSIndexPath indexPathForRow:count - 1 inSection:0];
+            [table scrollToRowAtIndexPath:last atScrollPosition:UITableViewScrollPositionBottom animated:NO];
+            [table layoutIfNeeded];
+            UITableViewCell *visible = [table cellForRowAtIndexPath:last];
+            require(visible && !empty.finished && visible.accessoryType == UITableViewCellAccessoryNone, @"An unknown-size download starts unfinished");
+            [task finishFileProgress:empty];
+            task.textProgress.completedUnitCount++;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                require(empty.finished && visible.accessoryType == UITableViewCellAccessoryCheckmark, @"A verified zero-byte download updates its visible checkmark");
+                [task addDownloadProgress:[NSProgress progressWithTotalUnitCount:32] size:32 name:modFilename(count)];
+                task.textProgress.completedUnitCount++;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    require([table numberOfRowsInSection:0] == count + 1, @"A new download appears while details are open");
+                    [nav dismissViewControllerAnimated:NO completion:completion];
+                });
+            });
+        });
+    }];
+}
+
 static void runTests(LauncherSplitViewController *split) {
     LauncherMenuViewController *menu = (id)[(UINavigationController *)split.viewControllers[0] viewControllers][0];
     [menu loadViewIfNeeded];
@@ -281,7 +348,7 @@ static void runTests(LauncherSplitViewController *split) {
             after(0.4, ^{
                 screenshot(@"final.png");
                 testCommittedIMEText();
-                report(nil);
+                testDownloadDetails(^{ report(nil); });
             });
         });
     });
