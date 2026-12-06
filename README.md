@@ -1,9 +1,12 @@
 # Angel Aura Amethyst (iOS)
-[![Development build](https://github.com/AngelAuraMC/Amethyst-iOS/actions/workflows/development.yml/badge.svg?branch=main)](https://github.com/AngelAuraMC/Amethyst-iOS/actions/workflows/development.yml)
+[![Development build](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml/badge.svg?branch=main)](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml)
 [![Crowdin](https://badges.crowdin.net/angelauramc/localized.svg)](https://crowdin.com/project/angelauramc)
 [![Discord](https://img.shields.io/discord/724163890803638273.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/5ptqkyZxEy)
 
 
+This is maplehe8’s personal build of [AngelAuraMC/Amethyst-iOS](https://github.com/AngelAuraMC/Amethyst-iOS), which descends from [PojavLauncher for iOS](https://github.com/PojavLauncherTeam/PojavLauncher_iOS). AngelAuraMC, PojavLauncher and their contributors created the launcher. This repository distributes local maintenance changes under the [upstream license](LICENSE).
+
+The sidebar and account presentation changes come from [vistaero’s upstream pull request](https://github.com/AngelAuraMC/Amethyst-iOS/pull/344). Eva Isabella Luna updated the runtime distribution, khanhduytran0 updated Caciocavallo and the account toolbar, and Battleboy96 identified the outdated installation instructions in [upstream PR 223](https://github.com/AngelAuraMC/Amethyst-iOS/pull/223). See the [pull request review](docs/pull-request-review.md) for the remaining proposals.
 
 ## Introduction
 Amethyst is a Minecraft: Java Edition launcher for Android, iOS, and iPadOS, based off of zhuowei's [Boardwalk](https://github.com/zhuowei/Boardwalk) project.
@@ -48,20 +51,11 @@ If you cannot, [AltStore](https://altstore.io) and [SideStore](https://sidestore
 - Jailbreaks also benefit from permenant signing, autoJIT, and increased memory limits. However, we do not recommend them on devices intended for regular use.
 
 ### Installing Amethyst
-#### Release build (TrollStore)
-1. Download an IPA of Amethyst in [Releases](https://github.com/AngelAuraMC/Amethyst-iOS/releases).
-2. Open the package in TrollStore using the share menu.
+#### This personal build
+Open a successful [Development build](https://github.com/maplehe8/iosipacompile/actions/workflows/development.yml) and download the `amethyst-ios-artifacts` archive. Extract it before choosing a package. The regular `.ipa` includes Java runtimes. The slimmed package uses separately installed runtimes. Use the `.tipa` variant for TrollStore.
 
-#### Release build (AltStore/SideStore trusted source)
-These builds will be available soon, stay tuned.
-
-#### Nightly builds
-*These builds can contain game-breaking bugs. Use with caution.*
-1. Download an IPA build of Amethyst in the [Actions tab](https://github.com/AngelAuraMC/Amethyst-iOS/actions).
-2. Open the downloaded IPA in your sideloading app to install.
-
-#### Nightly builds (AltStore/SideStore trusted sources)
-These builds will be available soon, stay tuned.
+#### Official upstream builds
+AngelAuraMC maintains the [iOS installation guide and SideStore source](https://wiki.angelauramc.dev/wiki/getting_started/INSTALL#ios). Official upstream releases are available on the [AngelAuraMC releases page](https://github.com/AngelAuraMC/Amethyst-iOS/releases).
 
 ### Enabling JIT
 Amethyst makes use of **just-in-time compilation**, or JIT, to provide usable speeds for the end user. JIT is not supported on iOS without the application being debugged, so workarounds are required to enable it. You can use this chart to determine the best solution for you and your setup.
