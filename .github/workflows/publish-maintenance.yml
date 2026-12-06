@@ -1,0 +1,246 @@
+name: Publish verified December 6 Simulator fix release
+
+on:
+  push:
+    branches: [publish-sim-fix-20261206]
+    paths: [.github/workflows/publish-maintenance.yml]
+
+permissions: {}
+
+concurrency:
+  group: publish-sim-fix-20261206
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'maplehe8/iosipacompile'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: write
+    env:
+      TARGET: '2b9129de4750230d1d0f614556eec32b5e8afee2'
+      BUILD_RUN: '47705948084'
+      ARTIFACT_ID: '16010129929'
+      ARTIFACT_SHA256: '65258bb0eb113871bb90f14173a0805039e35a4de331a2f6898a6f54def9e10a'
+      RELEASE_TAG: maintenance-2026-12-06.1
+      RELEASE_TITLE: Amethyst iOS maintenance build · December 6, 2026 · revision 1
+
+    steps:
+      - name: Check out publication notes and verifier
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: publication
+          persist-credentials: false
+          sparse-checkout: tools/launcher
+
+      - name: Check out the exact release source and dependencies
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.TARGET }}
+          path: source
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Validate source, build run and artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = "$TARGET"
+          mkdir -p verification packages
+          git -C source submodule status --recursive > verification/submodules.txt
+          test -s verification/submodules.txt
+          if grep -v '^ ' verification/submodules.txt; then exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build-run.json"
+          jq -e --arg target "$TARGET" --arg repo "$GITHUB_REPOSITORY" '
+            .head_sha == $target and .head_branch == "main" and .event == "push" and
+            .repository.full_name == $repo and .head_repository.full_name == $repo and
+            .path == ".github/workflows/development.yml" and .status == "completed" and .conclusion == "success"
+          ' "$RUNNER_TEMP/build-run.json" > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > verification/build-artifact.json
+          jq -e --arg target "$TARGET" --arg digest "sha256:$ARTIFACT_SHA256" \
+            --argjson id "$ARTIFACT_ID" --argjson run "$BUILD_RUN" '
+            .id == $id and .name == "amethyst-ios-artifacts" and .expired == false and
+            .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $target and
+            .workflow_run.head_branch == "main"
+          ' verification/build-artifact.json > /dev/null
+          curl --fail --silent --show-error --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
+            -o "$RUNNER_TEMP/build.zip"
+          echo "$ARTIFACT_SHA256  $RUNNER_TEMP/build.zip" | sha256sum --check --status
+
+      - name: Verify all four packages before releasing
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -tq "$RUNNER_TEMP/build.zip"
+          for variant in amethyst amethyst.slimmed; do
+            for suffix in .ipa -trollstore.tipa; do
+              name="org.angelauramc.$variant-1.0-ios$suffix"
+              unzip -p "$RUNNER_TEMP/build.zip" "$name" > "packages/$name"
+            done
+          done
+          python3 publication/tools/launcher/verify-ios-packages.py packages \
+            --repo source --require-forge-fix --strict-resources > verification/package-qa.json
+
+      - name: Stage, verify and publish the stable release
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import time
+          from urllib.parse import quote
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          root = f"repos/{repo}"
+          target = os.environ["TARGET"]
+          tag = os.environ["RELEASE_TAG"]
+          title = os.environ["RELEASE_TITLE"]
+          notes = Path("publication/tools/launcher/maintenance-2026-12-06.1.md").read_text().strip()
+          packages = json.loads(Path("verification/package-qa.json").read_text())["packages"]
+          if len(packages) != 4 or not notes:
+              raise RuntimeError("Incomplete release inputs")
+
+          project = f"https://github.com/{repo}"
+          notes += (
+              "\n\n## Earlier maintenance work\n\n"
+              f"The [December 5 prerelease]({project}/releases/tag/maintenance-2026-12-05) contains the earlier "
+              f"launcher, rendering, download and packaging fixes. The [pull request review]({project}/blob/{target}/docs/pull-request-review.md) "
+              f"records each proposal’s disposition, and the [issue inventory]({project}/blob/{target}/docs/issue-triage.md) "
+              "records the fixes, verification results and outstanding reports."
+          )
+          notes += "\n\n## Package SHA-256 checksums\n\n```text\n"
+          notes += "\n".join(f"{packages[name]['sha256']}  {name}" for name in sorted(packages))
+          notes += "\n```"
+
+          def api(path, method="GET", payload=None):
+              cmd = ["gh", "api", "--method", method, "-H", "Cache-Control: no-cache", f"{root}/{path}"]
+              data = None
+              if payload is not None:
+                  cmd += ["--input", "-"]
+                  data = json.dumps(payload)
+              output = subprocess.check_output(cmd, input=data, text=True)
+              return json.loads(output) if output.strip() else None
+
+          def tag_commit(required):
+              ref = f"refs/tags/{tag}"
+              lines = subprocess.check_output(
+                  ["git", "-C", "source", "ls-remote", "origin", ref, ref + "^{}"], text=True
+              ).splitlines()
+              refs = dict(row.split()[::-1] for row in lines)
+              commit = refs.get(ref + "^{}", refs.get(ref))
+              if (required or commit is not None) and commit != target:
+                  raise RuntimeError(f"Tag {tag} resolves to {commit}, expected {target}")
+              return commit
+
+          def list_assets():
+              return api(f"releases/{release_id}/assets?per_page=100")
+
+          def matches(asset, local):
+              return (asset["state"] == "uploaded" and asset["size"] == local["bytes"]
+                      and asset.get("digest") == "sha256:" + local["sha256"])
+
+          def transfer_args():
+              return ["curl", "--fail", "--silent", "--show-error", "--location",
+                      "-H", "Authorization: Bearer " + os.environ["GH_TOKEN"]]
+
+          # The list endpoint also finds drafts before the tag has been created.
+          tag_commit(False)
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp", f"{root}/releases?per_page=100"
+          ]))
+          existing = [r for page in pages for r in page if r["tag_name"] == tag]
+          if len(existing) > 1:
+              raise RuntimeError(f"More than one release uses {tag}")
+          if existing:
+              release = existing[0]
+              if release["target_commitish"] != target or release["name"] != title or release["prerelease"]:
+                  raise RuntimeError("Existing release does not match the intended target and identity")
+              if (release["body"] or "").strip().splitlines() != notes.splitlines():
+                  raise RuntimeError("Existing notes differ from the publication branch")
+          else:
+              release = api("releases", "POST", {
+                  "tag_name": tag, "target_commitish": target, "draft": True, "prerelease": False,
+                  "name": title, "body": notes
+              })
+          release_id = release["id"]
+          staged = {asset["name"]: asset for asset in list_assets()}
+          if set(staged) - set(packages):
+              raise RuntimeError("Found unexpected release assets")
+          for name, local in packages.items():
+              asset = staged.get(name)
+              if asset and matches(asset, local):
+                  continue
+              if not release["draft"]:
+                  raise RuntimeError(f"Published asset is missing or differs: {name}")
+              if asset:
+                  if asset["state"] != "starter":
+                      raise RuntimeError(f"Existing draft asset differs: {name}")
+                  api(f"releases/assets/{asset['id']}", "DELETE")
+              upload = release["upload_url"].split("{", 1)[0] + "?name=" + quote(name)
+              command = transfer_args() + ["-H", "Content-Type: application/octet-stream", "--data-binary",
+                                           "@packages/" + name, "--output", os.devnull, upload]
+              if subprocess.run(command).returncode:
+                  current = next((a for a in list_assets() if a["name"] == name), None)
+                  if current is None or not matches(current, local):
+                      raise RuntimeError(f"Failed to upload draft asset {name}")
+
+          def verify_assets(download):
+              assets = list_assets()
+              if len(assets) != 4 or {a["name"] for a in assets} != set(packages):
+                  raise RuntimeError("Release must contain exactly the four verified packages")
+              report = []
+              for asset in assets:
+                  name = asset["name"]
+                  if not matches(asset, packages[name]):
+                      raise RuntimeError(f"Server size or SHA-256 differs: {name}")
+                  if download:
+                      temp = Path(os.environ["RUNNER_TEMP"]) / "asset-verification.bin"
+                      subprocess.run(transfer_args() + [
+                          "--retry", "3", "-H", "Accept: application/octet-stream", "--output", str(temp),
+                          asset["url"]
+                      ], check=True)
+                      with temp.open("rb") as stream:
+                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                      if temp.stat().st_size != asset["size"] or digest != packages[name]["sha256"]:
+                          raise RuntimeError(f"Downloaded bytes differ: {name}")
+                      temp.unlink()
+                  report.append({k: asset[k] for k in ("name", "size", "digest", "browser_download_url")})
+              return report
+
+          verify_assets(download=True)
+          if release["draft"]:
+              api(f"releases/{release_id}", "PATCH", {"draft": False, "prerelease": False, "make_latest": "true"})
+          else:
+              tag_commit(True)
+              if api("releases/latest")["id"] != release_id:
+                  api(f"releases/{release_id}", "PATCH", {"make_latest": "true"})
+          for attempt in range(12):
+              latest = api("releases/latest")
+              if latest["id"] == release_id and latest["tag_name"] == tag and not latest["draft"] and not latest["prerelease"]:
+                  break
+              time.sleep(5)
+          else:
+              raise RuntimeError("GitHub did not mark the release stable and latest")
+          tag_commit(True)
+          report = {"url": latest["html_url"], "tag": tag, "source_commit": target, "latest": True,
+                    "assets": verify_assets(download=False)}
+          Path("verification/published-release.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(report["url"])
+
+      - name: Preserve package and release verification
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: maintenance-publication-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verification/
+          if-no-files-found: warn
+          retention-days: 30
