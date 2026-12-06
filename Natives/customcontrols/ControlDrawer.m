@@ -18,6 +18,27 @@
     return instance;
 }
 
+- (NSDictionary *)editingState {
+    NSMapTable *children = [NSMapTable strongToStrongObjectsMapTable];
+    for (ControlSubButton *child in self.buttons) {
+        [children setObject:child.editingState forKey:child];
+    }
+    NSMutableDictionary *state = [@{@"properties": [super editingState], @"children": children} mutableCopy];
+    state[@"orientation"] = self.drawerData[@"orientation"];
+    return state;
+}
+
+- (void)restoreEditingState:(NSDictionary *)state {
+    [super restoreEditingState:state[@"properties"]];
+    self.drawerData[@"orientation"] = state[@"orientation"];
+    for (ControlSubButton *child in self.buttons) {
+        NSDictionary *childState = [state[@"children"] objectForKey:child];
+        if (childState) {
+            [child restoreEditingState:childState];
+        }
+    }
+}
+
 - (ControlSubButton *)addButton:(ControlSubButton *)button {
     [self.buttons addObject:button];
     button.parentDrawer = self;
