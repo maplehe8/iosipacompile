@@ -15,6 +15,7 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
 @interface MinecraftResourceDownloadTask ()
 @property AFURLSessionManager* manager;
 @property NSMutableArray<NSProgress *> *downloadRows;
+@property NSString *modpackArchivePath;
 @end
 
 @implementation MinecraftResourceDownloadTask
@@ -328,7 +329,9 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
     [self downloadVersionMetadata:version success:^{
         [self downloadAssetMetadataWithSuccess:^{
             NSArray *libTasks = [self downloadClientLibraries];
+            if (!libTasks || self.progress.cancelled) return;
             NSArray *assetTasks = [self downloadClientAssets];
+            if (!assetTasks || self.progress.cancelled) return;
             // Drop the 1 byte we set initially
             self.progress.totalUnitCount--;
             self.textProgress.totalUnitCount--;
@@ -352,16 +355,25 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
 - (void)downloadModpackFromAPI:(ModpackAPI *)api detail:(NSDictionary *)modDetail atIndex:(NSUInteger)selectedVersion {
     [self prepareForDownload];
 
-    NSString *url = modDetail[@"versionUrls"][selectedVersion];
-    NSUInteger size = [modDetail[@"versionSizes"][selectedVersion] unsignedLongLongValue];
-    NSString *sha = modDetail[@"versionHashes"][selectedVersion];
+    NSArray *urls = modDetail[@"versionUrls"], *sizes = modDetail[@"versionSizes"], *hashes = modDetail[@"versionHashes"];
+    if (selectedVersion >= urls.count || selectedVersion >= sizes.count || selectedVersion >= hashes.count) {
+        [self finishDownloadWithErrorString:@"The selected modpack version is no longer available."];
+        return;
+    }
+    NSString *url = urls[selectedVersion];
+    NSNumber *reportedSize = sizes[selectedVersion];
+    NSUInteger size = [reportedSize isKindOfClass:NSNumber.class] && reportedSize.longLongValue > 0 ? reportedSize.unsignedLongLongValue : 0;
+    NSString *sha = [hashes[selectedVersion] isKindOfClass:NSString.class] ? hashes[selectedVersion] : nil;
     NSString *name = [[modDetail[@"title"] lowercaseString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     name = [name stringByReplacingOccurrencesOfString:@" " withString:@"_"];
-    NSString *packagePath = [NSTemporaryDirectory() stringByAppendingFormat:@"/%@.zip", name];
+    // An earlier attempt or a different version of this pack may have left a file behind.
+    NSString *packagePath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"zip"]];
 
+    self.modpackArchivePath = packagePath;
     NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:sha altName:nil toPath:packagePath success:^{
         NSString *path = [NSString stringWithFormat:@"%s/custom_gamedir/%@", getenv("POJAV_GAME_DIR"), name];
         [api downloader:self submitDownloadTasksFromPackage:packagePath toPath:path];
+        [self cleanModpackArchive];
     }];
     [task resume];
 }
@@ -384,8 +396,17 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
     }
 }
 
+- (void)cleanModpackArchive {
+    NSString *path = self.modpackArchivePath;
+    if (path) {
+        [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+        self.modpackArchivePath = nil;
+    }
+}
+
 - (void)finishDownloadWithErrorString:(NSString *)error {
     [self.progress cancel];
+    [self cleanModpackArchive];
     [self.manager invalidateSessionCancelingTasks:YES resetSession:YES];
     showDialog(localize(@"Error", nil), error);
     self.handleError();

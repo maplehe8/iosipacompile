@@ -256,8 +256,15 @@ void AWTInputBridge_sendKey(int keycode) {
     self.inputTextField.font = [UIFont fontWithName:@"Menlo-Regular" size:20];
     self.inputTextField.clearsOnBeginEditing = YES;
     self.inputTextField.textAlignment = NSTextAlignmentCenter;
-    self.inputTextField.sendChar = ^(jchar keychar){
-        AWTInputBridge_sendChar(keychar);
+    self.inputTextField.sendChar = ^(jint codepoint){
+        // AWT KEY_TYPED uses a Java char, including two events for a supplementary character.
+        UniChar pair[2];
+        if (CFStringGetSurrogatePairForLongCharacter(codepoint, pair)) {
+            AWTInputBridge_sendChar(pair[0]);
+            AWTInputBridge_sendChar(pair[1]);
+        } else {
+            AWTInputBridge_sendChar((jchar)codepoint);
+        }
     };
     self.inputTextField.sendKey = ^(int key, int scancode, int action, int mods) {
         if (action == 0) return;
