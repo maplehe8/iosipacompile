@@ -1,0 +1,55 @@
+name: Verify signed Simulator packages from the fix
+on:
+  push:
+    branches: [sim-title-screen-checks]
+    paths: [.github/workflows/verify-simulator-packages.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f7eb7cbdb8b45e2d52d8955c6ebc48b22743cb07
+          submodules: recursive
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.1.1'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '8'
+      - name: Build both simulator variants from the fix
+        run: |
+          set -eu
+          brew install make ldid
+          BOOTJDK="$JAVA_HOME/bin" PLATFORM=7 SLIMMED=1 gmake -j"$(sysctl -n hw.ncpu)" package > "$RUNNER_TEMP/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/build.log"; exit 1; }
+          cd artifacts
+          unzip -tq org.angelauramc.amethyst-1.0-iossimulator.ipa
+          shasum -a 256 org.angelauramc.amethyst-1.0-iossimulator.ipa
+      - name: Extract both archives and verify the app signatures
+        run: |
+          set -euo pipefail
+          for variant in amethyst amethyst.slimmed; do
+            target="$RUNNER_TEMP/$variant"
+            unzip -q "artifacts/org.angelauramc.$variant-1.0-iossimulator.ipa" -d "$target"
+            app="$target/Payload/AngelAuraAmethyst.app"
+            codesign --verify --strict --verbose=2 "$app"
+            codesign -d --entitlements - "$app" > "$target/entitlements"
+            test ! -s "$target/entitlements"
+            if [[ "$variant" == amethyst ]]; then
+              test -s "$app/java_runtimes/java-25-openjdk/release"
+            else
+              test ! -d "$app/java_runtimes"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-simulator-package
+          path: artifacts/*iossimulator.ipa
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
