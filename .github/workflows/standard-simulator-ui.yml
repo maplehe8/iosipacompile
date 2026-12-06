@@ -1,0 +1,164 @@
+name: Direct launcher UI on iOS 18.5
+on:
+  workflow_dispatch:
+  push:
+    branches: [sim-title-screen-checks]
+    paths: [.github/workflows/standard-simulator-ui.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  direct-ui:
+    name: Direct XCTest for Minecraft ${{ matrix.version }} on ${{ matrix.model }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {version: '26.2', model: 'iPhone 12 mini'}
+          - {version: '1.20.4', model: 'iPad Pro (12.9-inch) (6th generation)'}
+    env:
+      MODEL: ${{ matrix.model }}
+      GAME: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/launcher
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.1.1'
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47701842686
+          github-token: ${{ github.token }}
+          name: title-check-simulator-package
+          path: package
+      - name: Boot the requested device on iOS 18.5 and install the simulator product
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          def sim(*args):
+              return subprocess.check_output(["xcrun","simctl",*args], text=True).strip()
+          runtimes = json.loads(sim("list","runtimes","--json"))["runtimes"]
+          rt = next(r for r in runtimes if r["isAvailable"] and r["version"]=="18.5" and ".iOS-" in r["identifier"])
+          models = json.loads(sim("list","devicetypes","--json"))["devicetypes"]
+          model = next(m for m in models if m["name"] == os.environ["MODEL"])
+          udid = sim("create","Amethyst title screen "+os.environ["GAME"],model["identifier"],rt["identifier"])
+          with open(os.environ["GITHUB_ENV"],"a") as f: print("PROBE_UDID="+udid,file=f)
+          Path("evidence/device.json").write_text(json.dumps({"udid":udid,"model":model["name"],"runtime":rt["version"],"build":rt.get("buildversion"),"game":os.environ["GAME"]},indent=2))
+          sim("boot",udid); sim("bootstatus",udid,"-b")
+          PY
+          udid=$(python3 -c 'import json; print(json.load(open("evidence/device.json"))["udid"])')
+          unzip -q package/*.ipa -d "$RUNNER_TEMP/title-package"
+          app="$RUNNER_TEMP/title-package/Payload/AngelAuraAmethyst.app"
+          xcrun vtool -show-build "$app/AngelAuraAmethyst" >evidence/platform.txt
+          grep -Eq 'platform +IOSSIMULATOR' evidence/platform.txt
+          codesign --force --sign - --timestamp=none "$app" >evidence/root-signature.txt 2>&1
+          codesign --verify --verbose=2 "$app" >>evidence/root-signature.txt 2>&1
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl get_app_container "$udid" org.angelauramc.amethyst app > evidence/installed.txt
+      - name: Require the Settings control to open and render
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          xcrun simctl launch "$PROBE_UDID" com.apple.Preferences | tee evidence/settings-launch.txt
+          grep -E 'com\.apple\.Preferences: [0-9]+' evidence/settings-launch.txt
+          cat >"$RUNNER_TEMP/settings-control.swift" <<'SWIFT'
+          import Foundation
+          import Vision
+          let request = VNRecognizeTextRequest()
+          request.recognitionLanguages = ["en-US"]
+          request.recognitionLevel = .accurate
+          try VNImageRequestHandler(url: URL(fileURLWithPath: CommandLine.arguments[1])).perform([request])
+          let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }
+          let title = lines.contains("settings")
+          let rows = ["general","bluetooth","airplane mode","accessibility","wi-fi","notifications"]
+          let count = rows.filter { word in lines.contains(where: { $0.contains(word) }) }.count
+          print("Settings heading: \(title), recognized settings rows: \(count)")
+          exit(title && count >= 2 ? 0 : 1)
+          SWIFT
+          swiftc "$RUNNER_TEMP/settings-control.swift" -o "$RUNNER_TEMP/settings-control"
+          for try in 1 2 3 4 5; do
+            xcrun simctl io "$PROBE_UDID" screenshot evidence/00-settings.png
+            if "$RUNNER_TEMP/settings-control" evidence/00-settings.png >evidence/settings-control.txt; then
+              cat evidence/settings-control.txt
+              xcrun simctl terminate "$PROBE_UDID" com.apple.Preferences
+              exit 0
+            fi
+            sleep 2
+          done
+          cat evidence/settings-control.txt
+          exit 1
+      - name: Drive the installed launcher directly with XCTest
+        timeout-minutes: 26
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import importlib.util, json, os, subprocess, time
+          s = importlib.util.spec_from_file_location("title_ui","tools/launcher/run-title-ui.py")
+          driver = importlib.util.module_from_spec(s); s.loader.exec_module(driver)
+          tmp = Path(os.environ["RUNNER_TEMP"]) / "direct-uitest"; tmp.mkdir()
+          evidence = Path("evidence").resolve()
+          project = driver.project(tmp,"org.angelauramc.amethyst",os.environ["GAME"],300)
+          udid = os.environ["PROBE_UDID"]
+          def snap(file):
+              subprocess.run(["xcrun","simctl","io",udid,"screenshot",str(evidence/file)],timeout=25,check=False)
+          common = ["-project",str(project),"-scheme","TitleProbe","-configuration","Debug","-destination","platform=iOS Simulator,id="+udid,"-destination-timeout","300","-derivedDataPath",str(tmp/"derived"),"-parallel-testing-enabled","NO"]
+          with (evidence/"xcodebuild-build.log").open("w") as f:
+              subprocess.run(["xcodebuild","build-for-testing",*common],stdout=f,stderr=subprocess.STDOUT,check=True,timeout=360)
+          result = evidence/"TitleProbe.xcresult"
+          cmd = ["xcodebuild","test-without-building",*common,"-test-timeouts-enabled","YES","-default-test-execution-time-allowance","600","-maximum-test-execution-time-allowance","900","-resultBundlePath",str(result)]
+          snap("01-before-xctest.png")
+          with (evidence/"xcodebuild.log").open("w") as f:
+              proc = subprocess.Popen(cmd,stdout=f,stderr=subprocess.STDOUT)
+              t = time.monotonic()
+              try:
+                  for target in (8,40,120,240,480):
+                      try:
+                          proc.wait(timeout=max(.1,t+target-time.monotonic())); break
+                      except subprocess.TimeoutExpired:
+                          snap("during-%03ds.png"%target)
+                  rc = proc.wait(timeout=max(.1,t+1000-time.monotonic()))
+              finally:
+                  if proc.poll() is None:
+                      proc.terminate()
+                      try: proc.wait(timeout=20)
+                      except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+          snap("02-after-xctest.png")
+          (tmp/"attachments").mkdir()
+          if not driver.harvest(result,tmp/"attachments",evidence):
+              (evidence/"result.json").write_text(json.dumps({"outcome":"no_ui_test_result","version":os.environ["GAME"],"gameTitleVerified":False,"xcodebuildExit":rc},indent=2))
+          print((evidence/"result.json").read_text(),flush=True)
+          raise SystemExit(rc)
+          PY
+      - name: Capture final simulator state and crash reports
+        if: always() && env.PROBE_UDID != ''
+        timeout-minutes: 4
+        run: |
+          mkdir -p evidence/crashes
+          xcrun simctl io "$PROBE_UDID" screenshot evidence/03-final.png || true
+          xcrun simctl spawn "$PROBE_UDID" log show --last 25m --style compact --predicate 'process == "AngelAuraAmethyst" OR eventMessage CONTAINS[c] "org.angelauramc.amethyst"' >evidence/simulator-launch.log 2>&1 || true
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,shutil
+          home=Path.home(); udid=os.environ["PROBE_UDID"]
+          roots=[home/"Library/Logs/DiagnosticReports",home/"Library/Developer/CoreSimulator/Devices"/udid/"data/Library/Logs/CrashReporter"]
+          for root in roots:
+              for f in root.glob("**/AngelAuraAmethyst*"):
+                  if f.is_file() and f.suffix in (".ips",".crash"): shutil.copy2(f,Path("evidence/crashes")/f.name)
+          PY
+          xcrun simctl shutdown "$PROBE_UDID" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-ios18-ui-${{ matrix.version }}
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn
