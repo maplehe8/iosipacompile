@@ -23,7 +23,7 @@ CGFloat lastYValue; // lastVerticalValue
 
 @implementation ControllerInput
 
-NSMutableDictionary *gameMap, *menuMap;
+NSArray *gameMap, *menuMap;
 BOOL leftShiftHeld;
 
 + (void)initKeycodeTable {
@@ -40,16 +40,11 @@ BOOL leftShiftHeld;
 }
 
 + (void)sendKeyEvent:(int)controllerKeycode pressed:(BOOL)pressed {
-    int keycode;
-    __block NSMutableDictionary *mapping;
-    if (isGrabbing) {
-        mapping = gameMap;
-    } else {
-        mapping = menuMap;
-    }
+    int keycode = GLFW_KEY_UNKNOWN;
+    NSArray *mapping = isGrabbing ? gameMap : menuMap;
     
     for (NSMutableDictionary *buttonDict in mapping) {
-        if(controllerKeycode == [buttonDict[@"gamepad_button"] intValue]) {
+        if ([buttonDict[@"gamepad_button"] isEqual:@(controllerKeycode)]) {
             keycode = [buttonDict[@"keycode"] intValue];
         }
     }
