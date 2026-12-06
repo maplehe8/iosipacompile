@@ -64,7 +64,7 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
         } else if (![self checkSHA:sha forFile:path altName:altName]) {
             [self finishDownloadWithErrorString:[NSString stringWithFormat:@"Failed to verify file %@: SHA1 mismatch", path.lastPathComponent]];
         } else {
-            progress.totalUnitCount = progress.completedUnitCount;
+            [self finishFileProgress:progress];
             if (success) success();
             // NSURLSession can report all bytes received before the file is moved and verified.
             self.progress.completedUnitCount += 1;
@@ -81,6 +81,13 @@ NSString *const DownloadDisplayNameKey = @"AmethystDownloadDisplayName";
 
 - (NSURLSessionDownloadTask *)createDownloadTask:(NSString *)url size:(NSUInteger)size sha:(NSString *)sha altName:(NSString *)altName toPath:(NSString *)path {
     return [self createDownloadTask:url size:size sha:sha altName:altName toPath:path success:nil];
+}
+
+- (void)finishFileProgress:(NSProgress *)progress {
+    // Foundation leaves 0/0 unfinished. Give a verified empty file one completed unit.
+    int64_t units = MAX((int64_t)1, progress.completedUnitCount);
+    progress.totalUnitCount = units;
+    progress.completedUnitCount = units;
 }
 
 - (NSArray<NSProgress *> *)downloadRowsIfCountChanged:(NSUInteger)count {
