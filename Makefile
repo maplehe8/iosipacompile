@@ -418,6 +418,13 @@ package: payload
 	else \
 		echo 'Skipped codesigning. If not intentional, check your variables.'; \
 	fi
+ifeq ($(DETECTPLAT)-$(IOS)-$(PLATFORM),Darwin-0-7)
+	for root in $(PAYLOAD_ROOTS); do \
+		app="$$root/Payload/AngelAuraAmethyst.app"; \
+		codesign --force --sign - --timestamp=none "$$app" || exit 1; \
+		codesign --verify --verbose=2 "$$app" || exit 1; \
+	done
+endif
 	cd $(OUTPUTDIR); \
 	$(call METHOD_PACKAGE); \
 	$(call METHOD_ARCHIVE,$(OUTPUTDIR),java_runtimes.zip,java_runtimes) || exit 1; \
