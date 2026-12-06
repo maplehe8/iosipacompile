@@ -10,6 +10,9 @@
 #import "authenticator/BaseAuthenticator.h"
 #import "ALTServerConnection.h"
 #import "PLAccountSkin.h"
+#import "TrackedTextField.h"
+
+extern bool isUseStackQueueCall;
 
 static BaseAuthenticator *current;
 static NSMutableArray *checks;
@@ -159,6 +162,46 @@ static NSArray<UIButton *> *leftButtons(UIView *view, UINavigationBar *bar) {
     return result;
 }
 
+static void testCommittedIMEText(void) {
+    TrackedTextField *field = [[TrackedTextField alloc] initWithFrame:CGRectMake(20, 20, 240, 44)];
+    NSMutableArray<NSNumber *> *characters = [NSMutableArray new];
+    NSMutableArray<NSNumber *> *keys = [NSMutableArray new];
+    field.sendChar = ^(jint codepoint) { [characters addObject:@(codepoint)]; };
+    field.sendCharMods = ^(jint codepoint, int mods) { [characters addObject:@(codepoint)]; };
+    field.sendKey = ^(int key, int scancode, int pressed, int mods) {
+        if (pressed) [keys addObject:@(key)];
+    };
+    [testWindow.rootViewController.view addSubview:field];
+    require([field becomeFirstResponder], @"IME field accepts text input");
+    field.text = @" ";
+    field.selectedTextRange = [field textRangeFromPosition:field.endOfDocument toPosition:field.endOfDocument];
+
+    bool previousQueueMode = isUseStackQueueCall;
+    isUseStackQueueCall = true;
+    [field setMarkedText:@"nihao" selectedRange:NSMakeRange(5, 0)];
+    [field setMarkedText:@"你好" selectedRange:NSMakeRange(2, 0)];
+    require([[field textInRange:field.markedTextRange] isEqualToString:@"你好"]
+        && characters.count == 0 && keys.count == 0, @"Chinese preedit stays in UIKit until committed");
+    [field unmarkText];
+    [field sendActionsForControlEvents:UIControlEventEditingChanged];
+    require([characters isEqualToArray:@[@0x4f60, @0x597d]] && keys.count == 0,
+        @"Committing 你好 sends its two characters exactly once");
+
+    [field setMarkedText:@"quxiao" selectedRange:NSMakeRange(6, 0)];
+    [field setMarkedText:@"" selectedRange:NSMakeRange(0, 0)];
+    [field unmarkText];
+    require([field.text isEqualToString:@" 你好"] && characters.count == 2 && keys.count == 0,
+        @"Cancelling composition preserves committed text");
+
+    isUseStackQueueCall = false;
+    [field insertText:@"𠀋"];
+    require([characters isEqualToArray:@[@0x4f60, @0x597d, @0x2000b]] && keys.count == 0,
+        @"A supplementary CJK character produces one GLFW code point");
+    [field resignFirstResponder];
+    [field removeFromSuperview];
+    isUseStackQueueCall = previousQueueMode;
+}
+
 static void runTests(LauncherSplitViewController *split) {
     LauncherMenuViewController *menu = (id)[(UINavigationController *)split.viewControllers[0] viewControllers][0];
     [menu loadViewIfNeeded];
@@ -236,7 +279,9 @@ static void runTests(LauncherSplitViewController *split) {
             [PLAccountSkin loadHeadForAccount:@{@"username": @"Demo.Player", @"profileId": firstID} completion:^(UIImage *head) {}];
             require(before == profileRequests, @"Local and demo accounts make no skin requests");
             after(0.4, ^{
-                screenshot(@"final.png"); report(nil);
+                screenshot(@"final.png");
+                testCommittedIMEText();
+                report(nil);
             });
         });
     });

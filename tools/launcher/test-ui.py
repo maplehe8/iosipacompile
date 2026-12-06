@@ -39,7 +39,7 @@ def main():
         app = Path(temporary) / "LauncherTests.app"
         app.mkdir()
         arch = "arm64" if platform.machine() == "arm64" else "x86_64"
-        sources = [Path(__file__).with_name("ui-test.m"), NATIVES / "LauncherMenuViewController.m", NATIVES / "LauncherSplitViewController.m", NATIVES / "AccountListViewController.m", NATIVES / "PLAccountSkin.m"]
+        sources = [Path(__file__).with_name("ui-test.m"), NATIVES / "LauncherMenuViewController.m", NATIVES / "LauncherSplitViewController.m", NATIVES / "AccountListViewController.m", NATIVES / "PLAccountSkin.m", NATIVES / "TrackedTextField.m"]
         if args.baseline:
             original = Path(temporary) / "LauncherMenuViewController.m"
             original.write_text(command("git", "show", args.baseline_ref + ":Natives/LauncherMenuViewController.m"))
@@ -50,7 +50,7 @@ def main():
         compiler = ["xcrun", "--sdk", "iphonesimulator", "clang", "-target", f"{arch}-apple-ios14.0-simulator", "-fobjc-arc", "-fcommon", "-Wno-incomplete-implementation", "-Wno-objc-property-implementation"]
         if args.baseline:
             compiler.append("-DLAUNCHER_BASELINE=1")
-        compiler += [part for name in ("UIKit", "Foundation", "CoreGraphics", "QuartzCore", "Security", "SystemConfiguration", "MobileCoreServices", "AuthenticationServices") for part in ("-framework", name)]
+        compiler += [part for name in ("UIKit", "Foundation", "CoreFoundation", "CoreGraphics", "QuartzCore", "Security", "SystemConfiguration", "MobileCoreServices", "AuthenticationServices") for part in ("-framework", name)]
         compiler += [part for directory in (NATIVES, af / "AFNetworking", af / "UIKit+AFNetworking", NATIVES / "external/AltKit", NATIVES / "external/UnzipKit") for part in ("-I", str(directory))]
         command(*(compiler + [str(source) for source in sources] + ["-o", str(app / "LauncherTests")]))
         print("Launcher harness compiled", flush=True)
